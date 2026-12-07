@@ -32,6 +32,7 @@ import expenseassistant.matching.ExpenseMatcher.Evidence;
 import expenseassistant.matching.ExpenseMatcher.Item;
 import expenseassistant.matching.ExpenseMatcher.Link;
 import expenseassistant.matching.ExpenseMatcher.Role;
+import expenseassistant.matching.HotelPaymentVouchers;
 import expenseassistant.output.ExportSnapshot.AttachmentPage;
 import expenseassistant.output.ExportSnapshot.Layout;
 import expenseassistant.output.ExportSnapshot.UnavailableSource;
@@ -64,10 +65,13 @@ final class DraftProjection {
         Map<String, Item> itemById = new LinkedHashMap<>();
         items.forEach(item -> itemById.put(item.id(), item));
         duplicates = receiptDuplicates(duplicates, sources, links, itemById);
+        var errorPaths = pathErrors.stream().map(UnavailableSource::relativePath).collect(Collectors.toSet());
         List<AttachmentEntry> order = new ArrayList<>();
         for (Source source : sources) {
-            if (source.missing() && sources.stream().anyMatch(current -> !current.missing()
-                    && current.allPaths().contains(source.relativePath()))) {
+            boolean hasPathError = (source.missing() || source.error() != null) && errorPaths.contains(source.relativePath());
+            boolean replaced = source.missing() && sources.stream().anyMatch(current -> !current.missing()
+                    && current.allPaths().contains(source.relativePath()));
+            if (hasPathError || replaced) {
                 continue;
             }
             for (Evidence evidence : source.units()) {
@@ -98,13 +102,14 @@ final class DraftProjection {
                     var attachment = new AttachmentPage(source.docId(), source.sha256(), source.relativePath(), page.pageNo(),
                             linkedItems.stream().map(Item::id).toList(), role, caption, layout,
                             cropMode(source.relativePath(), page.kind()));
-                    order.add(new AttachmentEntry(attachment, first, setting == null ? null : setting.orderKey()));
+                    order.add(new AttachmentEntry(attachment, first, setting == null ? null : setting.orderKey(),
+                            attachmentRank(info.type(), first, role, page.kind())));
                 }
             }
         }
         var attachmentOrder = Comparator.comparing(AttachmentEntry::explicitOrder, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(AttachmentEntry::first, Comparator.nullsLast(ITEM_ORDER))
-                .thenComparingInt(entry -> roleOrder(entry.page().role()))
+                .thenComparingInt(AttachmentEntry::roleRank)
                 .thenComparing(entry -> entry.page().relativePath(), ExpenseMatcher.NATURAL_PATH_ORDER)
                 .thenComparingInt(entry -> entry.page().sourcePage());
         return new CaseView(info, items, sources, links, claims, duplicates,
@@ -136,7 +141,7 @@ final class DraftProjection {
         if (usd.isEmpty()) return false;
 
         var units = usdAndCopies(eligible, usd);
-        var after = recompute(before.info(), before, eligible, before.overrides());
+        var after = recompute(before.info(), before.sources(), before, eligible, before.overrides());
         var itemIds = Stream.concat(before.links().stream(), after.links().stream())
                 .filter(link -> units.contains(link.unitId())).map(Link::itemId).collect(Collectors.toSet());
         return !amountsFor(before.items(), itemIds).equals(amountsFor(after.items(), itemIds))
@@ -168,22 +173,24 @@ final class DraftProjection {
 
     static Projection recompute(CaseInfo info, CaseView before, List<Source> sources, List<OverrideView> overrides,
                                 List<AttachmentSetting> settings) {
-        return recompute(info, before, eligibleEvidence(sources, settings), overrides);
+        return recompute(info, sources, before, eligibleEvidence(sources, settings), overrides);
     }
 
-    private static Projection recompute(CaseInfo info, CaseView before, List<Evidence> eligible,
+    private static Projection recompute(CaseInfo info, List<Source> sources, CaseView before, List<Evidence> eligible,
                                         List<OverrideView> overrides) {
         Map<String, Evidence> known = new LinkedHashMap<>();
         eligible.forEach(evidence -> known.put(evidence.unitId(), evidence));
         Map<String, Long> oldOrder = new HashMap<>();
         before.items().forEach(item -> oldOrder.put(item.id(), item.stableOrder()));
-        var receipts = retainReceiptIdentities(before, eligible, overrides,
-                new ExpenseMatcher().propose(info.id(), info.type(), eligible, oldOrder, priorTripPairs(before)));
+        var match = new ExpenseMatcher().propose(info.id(), info.type(), eligible, oldOrder, priorTripPairs(before));
+        var receipts = retainReceiptIdentities(before, eligible, overrides, match);
         var proposal = receipts.match();
+        var retainedEvidence = retainedEvidence(info, sources, eligible, match, proposal, overrides);
         Map<String, MutableItem> items = new LinkedHashMap<>();
         proposal.items().forEach(item -> items.put(item.id(), new MutableItem(item)));
         Set<String> anchoredItems = new HashSet<>();
-        overrides.forEach(value -> anchoredItems.add(value.targetId()));
+        overrides.stream().map(OverrideView::targetId).filter(retainedEvidence.autoItemIds()::contains)
+                .forEach(anchoredItems::add);
         Set<String> userCreated = new HashSet<>();
         overrides.stream().filter(value -> CREATE.equals(value.fieldKey())).forEach(value -> userCreated.add(value.targetId()));
         for (Item item : before.items()) {
@@ -204,6 +211,7 @@ final class DraftProjection {
                 continue;
             }
             var manual = DraftStore.decode(override.value(), ManualItem.class);
+            if (!retainedEvidence.pageUnitIds().contains(manual.unitId())) continue;
             var evidence = known.get(manual.unitId());
             var item = items.get(override.targetId());
             if (item == null) {
@@ -226,12 +234,20 @@ final class DraftProjection {
         var changedAmounts = new LinkedHashSet<AmountOwner>();
         for (OverrideView override : overrides) {
             var item = items.get(override.targetId());
-            if (item != null && override.fieldKey().startsWith(LINK)) {
+            if (item != null && override.fieldKey().startsWith(LINK)
+                    && retainedEvidence.pageUnitIds().contains(override.fieldKey().substring(LINK.length()))) {
                 applyLink(info, item, override, known, items, links, claims, changedAmounts);
             }
         }
-        holdChangedSources(overrides, known, items, links, claims, changedAmounts);
+        if (info.type() == CaseType.TRAVEL) {
+            removeSupersededHotelLinks(info.id(), links, known, items);
+        }
+        var changedSources = changedSources(overrides);
+        holdChangedSources(changedSources, known, items, links, claims, changedAmounts);
         projectChangedAmounts(items, claims, changedAmounts);
+        if (info.type() == CaseType.TRAVEL) {
+            projectHotels(items, links, known, changedSources);
+        }
         for (OverrideView override : overrides) {
             var item = items.get(override.targetId());
             if (item == null || override.fieldKey().startsWith(LINK) || override.fieldKey().startsWith(PATH)
@@ -293,7 +309,67 @@ final class DraftProjection {
                 .sorted(Comparator.comparing(Link::itemId).thenComparing(Link::unitId).thenComparing(link -> link.role().name()))
                 .toList();
         List<Claim> sortedClaims = claims.values().stream().sorted(Comparator.comparing(Claim::chargeKey)).toList();
-        return new Projection(immutable, sortedLinks, sortedClaims, proposal.duplicates());
+        return new Projection(immutable, sortedLinks, sortedClaims, proposal.duplicates(), retainedEvidence);
+    }
+
+    private static RetainedEvidence retainedEvidence(CaseInfo info, List<Source> sources, List<Evidence> eligible,
+                                                      ExpenseMatcher.MatchResult match,
+                                                      ExpenseMatcher.MatchResult proposal, List<OverrideView> overrides) {
+        var docIds = new HashSet<String>();
+        var pageUnitIds = new HashSet<String>();
+        var oldReceiptIds = new HashSet<String>();
+        for (Source source : sources) {
+            docIds.add(source.docId());
+            for (PageResult page : source.pages()) {
+                String pageId = ExpenseMatcher.stableId(source.docId(), Integer.toString(page.pageNo()));
+                pageUnitIds.add(pageId);
+                if (page.kind() == PageResult.Kind.RECEIPT || page.kind() == PageResult.Kind.APPLE_RECEIPT) {
+                    oldReceiptIds.add(ExpenseMatcher.stableId(info.id(), "receipt:" + pageId));
+                }
+            }
+        }
+        var allUnits = sources.stream().flatMap(source -> source.units().stream()).toList();
+        var retainedMatch = allUnits.equals(eligible) ? match
+                : new ExpenseMatcher().propose(info.id(), info.type(), allUnits, Map.of());
+        var autoItemIds = retainedMatch.items().stream().map(Item::id).collect(Collectors.toSet());
+        allUnits.stream().filter(unit -> unit.page().kind() == PageResult.Kind.PAYMENT_VOUCHER
+                        || unit.page().kind() == PageResult.Kind.UNKNOWN)
+                .map(unit -> HotelPaymentVouchers.pendingStayId(info.id(), unit)).forEach(autoItemIds::add);
+        var protectedItemIds = new HashSet<>(autoItemIds);
+        protectedItemIds.addAll(oldReceiptIds);
+        proposal.items().stream().map(Item::id).forEach(protectedItemIds::add);
+        overrides.stream().filter(value -> CREATE.equals(value.fieldKey())
+                        && pageUnitIds.contains(DraftStore.decode(value.value(), ManualItem.class).unitId()))
+                .map(OverrideView::targetId).forEach(protectedItemIds::add);
+        return new RetainedEvidence(docIds, pageUnitIds, autoItemIds, protectedItemIds);
+    }
+
+    private static void removeSupersededHotelLinks(String caseId, List<Link> links, Map<String, Evidence> known,
+                                                   Map<String, MutableItem> items) {
+        var invoicedStays = links.stream().filter(link -> "HOTEL".equals(items.get(link.itemId()).subtype)
+                && HotelPaymentVouchers.isHotelInvoice(known.get(link.unitId())))
+                .map(Link::itemId).collect(Collectors.toSet());
+        var attached = links.stream().filter(link -> link.role() == Role.SUPPORT && invoicedStays.contains(link.itemId()))
+                .map(Link::unitId).collect(Collectors.toSet());
+        links.removeIf(link -> !invoicedStays.contains(link.itemId()) && attached.contains(link.unitId())
+                && link.role() == Role.SUPPORT && link.itemId().equals(
+                        HotelPaymentVouchers.pendingStayId(caseId, known.get(link.unitId()))));
+    }
+
+    private static void projectHotels(Map<String, MutableItem> items, List<Link> links, Map<String, Evidence> known,
+                                      Set<String> changedSources) {
+        var effective = links.stream().filter(link -> known.containsKey(link.unitId())
+                && !(known.get(link.unitId()).page().kind() == PageResult.Kind.PAYMENT_VOUCHER
+                && changedSources.contains(known.get(link.unitId()).docId())))
+                .collect(Collectors.groupingBy(Link::itemId));
+        for (var item : items.values()) {
+            if (!"HOTEL".equals(item.subtype)) continue;
+            var projected = HotelPaymentVouchers.supplementHotelFields(item.freeze(),
+                    effective.getOrDefault(item.id, List.of()), known);
+            item.start = projected.startDate();
+            item.end = projected.endDate();
+            item.field("nights", projected.fields().get("nights"));
+        }
     }
 
     private static void projectHotelNights(CaseType type, Map<String, MutableItem> items, List<OverrideView> overrides) {
@@ -448,7 +524,7 @@ final class DraftProjection {
         var selected = new HashSet<String>();
         for (var link : links) {
             var evidence = known.get(link.unitId());
-            if (evidence != null && Set.of("3", "4", "5").contains(evidence.page().parserVersion())
+            if (evidence != null && Set.of("3", "4", "5", "6").contains(evidence.page().parserVersion())
                     && evidence.page().value("selectedRouteDistanceKm") != null
                     && link.itemId().equals(ExpenseMatcher.stableId(info.id(), "mileage:" + evidence.unitId()))) {
                 selected.add(link.itemId());
@@ -642,12 +718,9 @@ final class DraftProjection {
         return hashes;
     }
 
-    private static void holdChangedSources(List<OverrideView> overrides, Map<String, Evidence> known,
+    private static void holdChangedSources(Set<String> needReview, Map<String, Evidence> known,
                                            Map<String, MutableItem> items, List<Link> links, Map<String, Claim> claims,
                                            Set<AmountOwner> changedAmounts) {
-        Set<String> needReview = new HashSet<>();
-        overrides.stream().filter(value -> SOURCE_VERSION.equals(value.fieldKey()) && "PENDING".equals(value.action()))
-                .forEach(value -> needReview.add(value.targetId()));
         Set<AmountOwner> held = new HashSet<>();
         Set<String> affectedKeys = new HashSet<>();
         for (var link : links) {
@@ -682,6 +755,11 @@ final class DraftProjection {
         changedAmounts.addAll(held);
     }
 
+    private static Set<String> changedSources(List<OverrideView> overrides) {
+        return overrides.stream().filter(value -> SOURCE_VERSION.equals(value.fieldKey()) && "PENDING".equals(value.action()))
+                .map(OverrideView::targetId).collect(Collectors.toSet());
+    }
+
     static AttachmentSetting setting(List<AttachmentSetting> settings, String docId, int page) {
         return settings.stream().filter(row -> row.docId().equals(docId) && row.firstPage() <= page && row.lastPage() >= page)
                 .min(Comparator.comparingInt(row -> row.lastPage() - row.firstPage())).orElse(null);
@@ -711,16 +789,24 @@ final class DraftProjection {
         };
     }
 
+    private static int attachmentRank(CaseType type, Item item, Role role, PageResult.Kind kind) {
+        return type == CaseType.TRAVEL && item != null && "HOTEL".equals(item.subtype()) && kind == PageResult.Kind.INVOICE
+                ? roleOrder(Role.CHARGE) : roleOrder(role);
+    }
+
     record ConfirmedAmount(Long minor, String basis) {}
     record ManualLink(Role role, Component component, boolean transfer) {}
     record ManualItem(String unitId, String description, String startDate, String endDate) {}
-    record Projection(List<Item> items, List<Link> links, List<Claim> claims, Set<String> duplicates) {}
+    record Projection(List<Item> items, List<Link> links, List<Claim> claims, Set<String> duplicates,
+                      RetainedEvidence retained) {}
+    record RetainedEvidence(Set<String> docIds, Set<String> pageUnitIds, Set<String> autoItemIds,
+                            Set<String> protectedItemIds) {}
     private record AmountReview(Map<Component, Amount> amounts, Set<String> reasons) {}
     private record ReceiptProjection(ExpenseMatcher.MatchResult match, Set<String> mergedIds, Set<String> conflicts) {}
     private record ReceiptSelection(String itemId, String unitId, List<Evidence> copies, Set<String> legacyIds,
                                     boolean retainCopies, boolean conflict) {}
     private record AmountOwner(String itemId, Component component) {}
-    private record AttachmentEntry(AttachmentPage page, Item first, Long explicitOrder) {}
+    private record AttachmentEntry(AttachmentPage page, Item first, Long explicitOrder, int roleRank) {}
 
     private static final class MutableItem {
         private final String id;

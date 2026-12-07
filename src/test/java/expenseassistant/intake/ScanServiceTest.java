@@ -45,7 +45,7 @@ class ScanServiceTest {
         var entries = SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
         var expected = entries.stream().collect(Collectors.groupingBy(entry ->
                 Path.of(entry.relativePath()).getName(0).toString()));
-        assertEquals(5, paths.listCases(batch).size());
+        assertEquals(expected.size(), paths.listCases(batch).size());
         for (Path child : paths.listCases(batch)) {
             var info = cases.openCase(batch, child);
             var group = expected.get(child.getFileName().toString());

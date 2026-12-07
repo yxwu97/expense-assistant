@@ -95,7 +95,7 @@ public final class EvidenceEditor {
             if (field.equals("direction")) input.setPromptText("单程或往返");
             var action = action();
             form.addRow(form.getRowCount(), fieldLabel(field), input, action);
-            fields.add(new FieldInput(field, input, action, value));
+            fields.add(new FieldInput(field, input, action, input.getText()));
         }
         var basis = text(null);
         basis.setPromptText("仅新增或调整确认金额时填写");
@@ -292,7 +292,7 @@ public final class EvidenceEditor {
         var fields = new ArrayList<>(List.of("description", "startDate", "endDate"));
         if (type != null) {
             fields.addAll(switch (type) {
-                case TRAVEL -> List.of("route", "origin", "destination", "vehicle", "nights", "note");
+                case TRAVEL -> List.of("route", "origin", "destination", "vehicle", "nights", "people", "note");
                 case ENTERTAINMENT -> List.of("customer", "agenda", "detail", "note");
                 case PRIVATE_CAR -> List.of("route", "origin", "destination", "direction", "rawDistanceKm", "distanceKm", "note");
                 case TAXI -> List.of("route", "people", "note");

@@ -49,7 +49,8 @@ public record PageResult(int pageNo, Kind kind, boolean renderable, List<FieldCa
     }
 
     public enum Kind {
-        INVOICE, TRIP_STATEMENT, TOLL_SUMMARY_INVOICES, TOLL_SUMMARY_TRIPS, APPLE_RECEIPT, RECEIPT, MILEAGE, UNKNOWN
+        INVOICE, TRIP_STATEMENT, TOLL_SUMMARY_INVOICES, TOLL_SUMMARY_TRIPS, APPLE_RECEIPT, RECEIPT, MILEAGE, UNKNOWN,
+        PAYMENT_VOUCHER
     }
 
     public enum Method {

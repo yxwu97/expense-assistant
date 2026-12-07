@@ -1,0 +1,393 @@
+{
+  "schema_version": "1.0",
+  "toolkit_version": "0.1.0",
+  "run_id": "72451976c87a463db39b97b6973cef7b",
+  "skill": "ewan-architecture-design",
+  "mode": "design",
+  "status": "complete",
+  "verdict": "pass",
+  "review_mode": "self",
+  "delegation": null,
+  "subject": {
+    "files": [
+      {
+        "path": "data/2026.10/交通费/滴滴电子发票-代驾-01.pdf",
+        "state": "present",
+        "sha256": "d3456f4354d09f29a85a49d591434ebe3e289576854e0ac20dc0d7fcec2aeaf9"
+      },
+      {
+        "path": "data/2026.10/交通费/行程报销单-代驾-01.pdf",
+        "state": "present",
+        "sha256": "797b121a840d82d91e54e7a5d5f6ab35c904ddb9d777e9861aae2e9c1be5dab9"
+      },
+      {
+        "path": "data/2026.10/其他报销/codex收据10月17日.png",
+        "state": "present",
+        "sha256": "d72acfc247717d110ba2562e4aa66c3e41cfea97b2c0ed02c71eb0a304d6af30"
+      },
+      {
+        "path": "data/2026.10/其他报销/codex收据11月17日.png",
+        "state": "present",
+        "sha256": "2436c87db349674670dd350b159fc8192ad7c0befed3e917f0001556e1f76b91"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.10.21/住宿票-365元.pdf",
+        "state": "present",
+        "sha256": "24e6bad69fca11469306e3a03eca77de6381b71c93c80300bba6301dccbb15c1"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.10.21/滴滴电子发票-杭州-01.pdf",
+        "state": "present",
+        "sha256": "15b128bf188ec85245ce87ab58d025ea249e3031eef82ca481f61cc1047d7499"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.10.21/行程报销单-杭州-01.pdf",
+        "state": "present",
+        "sha256": "411f775b3da4d3311a64f9dfdcc088929d08af561e8faa345fb7626f22f48306"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/杭州停车费30元.pdf",
+        "state": "present",
+        "sha256": "86a40bc914ae00d9d60cf350fcc858971464d9b6b04dd567b69039e2d9b6e769"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/1_91330000142942095H_ab7287a6873f4218b9993cee7018880b.pdf",
+        "state": "present",
+        "sha256": "003e2ed088ecbaf576c8b1a2016dc3599ec621e2365343a486cfdd107cf649e2"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/2_91330000671623030L_495089de036d4b99ac3c2b5dbef613e0.pdf",
+        "state": "present",
+        "sha256": "2d01179a6688999d6a3c9d3ae3d433dbd662d7d08e5cf8eae7603cbc5906a9e3"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/3_91330100716107196N_95187002facc420ba0ca40cb06f209a1.pdf",
+        "state": "present",
+        "sha256": "4ebcc6be02f3693e93cd7d7fc1f17cff3e66e5616d9a6b246f67d7545306c98b"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/4_913301007595365056_a05f6439cf5141ac893320100662fb2a.pdf",
+        "state": "present",
+        "sha256": "92736ee9c3ac0485c0815d103bcc40f23b6d9b1ae69fd1f247254348baa036c2"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/5_91330402765214633Q_c31e0f4c00c14dc88aa60fcdd5fae455.pdf",
+        "state": "present",
+        "sha256": "60544c7392c449b4d93f7525aa8968fbb45243b651714fbe424f63d4209eb9f7"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(票据).pdf",
+        "state": "present",
+        "sha256": "08ddb0e0f7d17d8aebb12109acc70fe5c17f1ab0939f1fa85f966b15641c5630"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(行程).pdf",
+        "state": "present",
+        "sha256": "ed8db2528fce9a3a737ffaadfc062839bbdd5ba0f1a5d76b9cd56ce27bd1f87f"
+      },
+      {
+        "path": "data/2026.10/深圳出差-2026.11.12~14/【飞猪】宁波-深圳  订单10395170653090-机票款凭证 报销凭证.pdf",
+        "state": "present",
+        "sha256": "a84efbdb84f0daba837ee4d037cf8b11c3c34704d273540b9f890bb361cdb0eb"
+      },
+      {
+        "path": "data/2026.10/深圳出差-2026.11.12~14/【飞猪】深圳-宁波  订单10357602799090-机票款凭证 报销凭证.pdf",
+        "state": "present",
+        "sha256": "ba0cc248b352d769aa50f4203607193af9ce6a9918fba3261b3782a36c6e8920"
+      },
+      {
+        "path": "data/2026.10/深圳出差-2026.11.12~14/【飞猪】订单3316582598047205463-代订房费 报销凭证.pdf",
+        "state": "present",
+        "sha256": "320d7b5e7baf153dba06fa1ad88a403f9ae1b18c5c7778b3f862425915bfb1a0"
+      },
+      {
+        "path": "data/2026.10/深圳出差-2026.11.12~14/滴滴电子发票-深圳01.pdf",
+        "state": "present",
+        "sha256": "09d0b73a52bd693a390cf0dea442daaa96075e1ec71fc8cfc7742e69180aa3da"
+      },
+      {
+        "path": "data/2026.10/深圳出差-2026.11.12~14/行程报销单-深圳01.pdf",
+        "state": "present",
+        "sha256": "b969e01ef4a16a2766166f245bf0bf879ae42bf6ba15168b25b287e61646f0b0"
+      },
+      {
+        "path": "data/3、报销制度-空白表格模板 .xlsx",
+        "state": "present",
+        "sha256": "369f25b49f1b2bae6598b1a0713c6e0a066e43b038ed1464fea7d0f8c25dcd83"
+      },
+      {
+        "path": "data/宁波&西安公司费用报销管理规定（2026版）.pdf",
+        "state": "present",
+        "sha256": "3b5de1875445d781efa846a0d270ff0a65a1de9f5489622c77d4412b138feaf6"
+      },
+      {
+        "path": "design/RPD.md",
+        "state": "present",
+        "sha256": "163a17e4e1e1db2632629d55c37343a8a312150c80b0b9284065f09d9fab4dcb"
+      },
+      {
+        "path": "design/总体设计方案.md",
+        "state": "present",
+        "sha256": "a03f293e7f75fc19ce0128cb4a029b0af7b1207eb1d45a2546c0030ecdcfcde7"
+      },
+      {
+        "path": "validation/发票OCR样本验证-20261119.md",
+        "state": "present",
+        "sha256": "f89235ce008da5b244e2c7e263386ef959289696ec9c9f32c8e9470af24b2bf4"
+      }
+    ],
+    "git": null
+  },
+  "environment": {
+    "host": "macOS 26.6 arm64",
+    "model": "unavailable",
+    "runtime": "设计交接。样本实测使用 Java 21、PDFBox 3.0.3、Tesseract 5.5.1。"
+  },
+  "findings": [],
+  "unchecked": [],
+  "evidence": [
+    {
+      "id": "E-design",
+      "path": "design/总体设计方案.md",
+      "sha256": "a03f293e7f75fc19ce0128cb4a029b0af7b1207eb1d45a2546c0030ecdcfcde7",
+      "summary": "总体设计正文，含识别顺序、收据处理和运行环境。"
+    },
+    {
+      "id": "E-rpd",
+      "path": "design/RPD.md",
+      "sha256": "163a17e4e1e1db2632629d55c37343a8a312150c80b0b9284065f09d9fab4dcb",
+      "summary": "原始 RPD，包含导出、类型映射、Java 和双端预览打印要求。"
+    },
+    {
+      "id": "E-template",
+      "path": "data/3、报销制度-空白表格模板 .xlsx",
+      "sha256": "369f25b49f1b2bae6598b1a0713c6e0a066e43b038ed1464fea7d0f8c25dcd83",
+      "summary": "原始 Excel 模板，支持五类明细表与实际字段映射。"
+    },
+    {
+      "id": "E-policy",
+      "path": "data/宁波&西安公司费用报销管理规定（2026版）.pdf",
+      "sha256": "3b5de1875445d781efa846a0d270ff0a65a1de9f5489622c77d4412b138feaf6",
+      "summary": "现有报销规定，作为待确认财务规则及后续验证的输入。"
+    },
+    {
+      "id": "E-sample-01",
+      "path": "data/2026.10/交通费/滴滴电子发票-代驾-01.pdf",
+      "sha256": "d3456f4354d09f29a85a49d591434ebe3e289576854e0ac20dc0d7fcec2aeaf9",
+      "summary": "实际样例目录和凭证，交通费。"
+    },
+    {
+      "id": "E-sample-02",
+      "path": "data/2026.10/交通费/行程报销单-代驾-01.pdf",
+      "sha256": "797b121a840d82d91e54e7a5d5f6ab35c904ddb9d777e9861aae2e9c1be5dab9",
+      "summary": "实际样例目录和凭证，交通费。"
+    },
+    {
+      "id": "E-sample-03",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/1_91330000142942095H_ab7287a6873f4218b9993cee7018880b.pdf",
+      "sha256": "003e2ed088ecbaf576c8b1a2016dc3599ec621e2365343a486cfdd107cf649e2",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-04",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/2_91330000671623030L_495089de036d4b99ac3c2b5dbef613e0.pdf",
+      "sha256": "2d01179a6688999d6a3c9d3ae3d433dbd662d7d08e5cf8eae7603cbc5906a9e3",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-05",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/3_91330100716107196N_95187002facc420ba0ca40cb06f209a1.pdf",
+      "sha256": "4ebcc6be02f3693e93cd7d7fc1f17cff3e66e5616d9a6b246f67d7545306c98b",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-06",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/4_913301007595365056_a05f6439cf5141ac893320100662fb2a.pdf",
+      "sha256": "92736ee9c3ac0485c0815d103bcc40f23b6d9b1ae69fd1f247254348baa036c2",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-07",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子发票/pdf/5_91330402765214633Q_c31e0f4c00c14dc88aa60fcdd5fae455.pdf",
+      "sha256": "60544c7392c449b4d93f7525aa8968fbb45243b651714fbe424f63d4209eb9f7",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-08",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(票据).pdf",
+      "sha256": "08ddb0e0f7d17d8aebb12109acc70fe5c17f1ab0939f1fa85f966b15641c5630",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-09",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(行程).pdf",
+      "sha256": "ed8db2528fce9a3a737ffaadfc062839bbdd5ba0f1a5d76b9cd56ce27bd1f87f",
+      "summary": "实际样例凭证，按内容摘要核对至当前路径。"
+    },
+    {
+      "id": "E-sample-10",
+      "path": "data/2026.10/杭州出差-2026.11.03/杭州停车费30元.pdf",
+      "sha256": "86a40bc914ae00d9d60cf350fcc858971464d9b6b04dd567b69039e2d9b6e769",
+      "summary": "实际样例目录和凭证，杭州出差-2026.11.03。"
+    },
+    {
+      "id": "E-sample-11",
+      "path": "data/2026.10/其他报销/codex收据10月17日.png",
+      "sha256": "d72acfc247717d110ba2562e4aa66c3e41cfea97b2c0ed02c71eb0a304d6af30",
+      "summary": "实际样例目录和凭证，其他报销。"
+    },
+    {
+      "id": "E-sample-12",
+      "path": "data/2026.10/其他报销/codex收据11月17日.png",
+      "sha256": "2436c87db349674670dd350b159fc8192ad7c0befed3e917f0001556e1f76b91",
+      "summary": "11 月 Apple 收据原始 PNG。"
+    },
+    {
+      "id": "E-ocr",
+      "path": "validation/发票OCR样本验证-20261119.md",
+      "sha256": "f89235ce008da5b244e2c7e263386ef959289696ec9c9f32c8e9470af24b2bf4",
+      "summary": "发票 PDFBox 与图像化 OCR 实测及两张 Apple 收据原图补测。"
+    }
+  ],
+  "coverage": [
+    {
+      "id": "R01",
+      "status": "checked",
+      "note": "已落实直接子目录边界、递归扫描和一单一表。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd"
+      ]
+    },
+    {
+      "id": "R02",
+      "status": "checked",
+      "note": "核对五类实际表头和差旅交通金额等字段。",
+      "evidence_ids": [
+        "E-design",
+        "E-template"
+      ]
+    },
+    {
+      "id": "R03",
+      "status": "checked",
+      "note": "本地核对代驾金额、五张通行费明细和两份汇总单的票号与金额。已设计里程计算。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd",
+        "E-sample-01",
+        "E-sample-02",
+        "E-sample-03",
+        "E-sample-04",
+        "E-sample-05",
+        "E-sample-06",
+        "E-sample-07",
+        "E-sample-08",
+        "E-sample-09",
+        "E-sample-10",
+        "E-sample-11"
+      ]
+    },
+    {
+      "id": "R04",
+      "status": "checked",
+      "note": "明确 PDFBox 优先、本地 OCR 兜底、收据日期与续期日分别保存以及外币金额的确认和留空。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd",
+        "E-policy",
+        "E-ocr",
+        "E-sample-11",
+        "E-sample-12"
+      ]
+    },
+    {
+      "id": "R05",
+      "status": "checked",
+      "note": "设计了 A4 双凭证位置和行程单、汇总单、截图随同打印。排版验收列入实施交接。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd"
+      ]
+    },
+    {
+      "id": "R06",
+      "status": "checked",
+      "note": "区分终端使用、随包 Java 与 OCR、双平台构建和 WPS 依赖，列出离线及包内动态库验收。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd",
+        "E-template",
+        "E-ocr"
+      ]
+    },
+    {
+      "id": "D1",
+      "status": "checked",
+      "note": "已核对 13 张原始发票、5 份配套 PDF 与两张 Apple 收据的实测依据，标明台架性能和待测环境。",
+      "evidence_ids": [
+        "E-design",
+        "E-rpd",
+        "E-template",
+        "E-ocr"
+      ]
+    },
+    {
+      "id": "D2",
+      "status": "checked",
+      "note": "采用 PDFBox 优先和统一 Tesseract 适配，比较系统 OCR，并给出随包命令行部署验证基线。",
+      "evidence_ids": [
+        "E-design",
+        "E-ocr"
+      ]
+    },
+    {
+      "id": "D3",
+      "status": "checked",
+      "note": "定义逐页回退、字段来源及冲突处理，区分收据日期、续期日和原币、人民币金额。",
+      "evidence_ids": [
+        "E-design",
+        "E-ocr"
+      ]
+    },
+    {
+      "id": "D4",
+      "status": "checked",
+      "note": "已说明新建无旧库和后续升级备份、失败恢复方式。",
+      "evidence_ids": [
+        "E-design"
+      ]
+    },
+    {
+      "id": "D5",
+      "status": "checked",
+      "note": "新增图像型 PDF、两张 Apple 收据、干净环境离线运行和 OCR 故障交接验收。",
+      "evidence_ids": [
+        "E-design",
+        "E-template",
+        "E-ocr"
+      ]
+    },
+    {
+      "id": "D6",
+      "status": "checked",
+      "note": "更新 ADR-02 的实测决策、动态库与语言资源分发基线及重新评估条件。",
+      "evidence_ids": [
+        "E-design",
+        "E-ocr"
+      ]
+    }
+  ],
+  "executions": [],
+  "policy_id": "design",
+  "summary": "总体设计已纳入 13 张电子发票和两张 Apple 收据的实测结果，明确 PDFBox 优先、本地 Tesseract 兜底、收据日期和续期日的语义以及外币确认口径，并定义终端、随包依赖、开发发布和双平台验收要求。",
+  "plan": null,
+  "issues_found": 0,
+  "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "issues": []
+}

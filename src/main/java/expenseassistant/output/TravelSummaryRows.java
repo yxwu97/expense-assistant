@@ -118,6 +118,7 @@ final class TravelSummaryRows {
         return sources.stream().flatMap(source -> source.pages().stream())
                 .filter(page -> row.subtype().equals(page.value("subtype"))
                         || LOCAL_TAXI.contains(row.subtype()) && page.kind() == PageResult.Kind.TRIP_STATEMENT)
+                .filter(page -> !"HOTEL".equals(row.subtype()) || page.kind() == PageResult.Kind.INVOICE)
                 .toList();
     }
 

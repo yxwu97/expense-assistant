@@ -7,6 +7,7 @@ import org.apache.poi.ss.format.CellFormat;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.SheetVisibility;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -396,6 +398,90 @@ class ExcelWriterTest {
 
     private ExportSnapshot snapshot(CaseType type, List<ExpenseRow> rows) {
         return snapshot(type, rows, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void writesTravelAndTaxiAsTwoIndependentPrintableSheets(boolean expand) throws Exception {
+        var snapshot = travelWithAnnex(expand, 0);
+        var output = scratch.resolve("差旅附表.xlsx");
+        writer.write(snapshot, output);
+        writer.evaluateAndVerify(snapshot, output);
+
+        try (var input = Files.newInputStream(output); var book = new XSSFWorkbook(input)) {
+            assertEquals(2, book.getNumberOfSheets());
+            assertEquals(0, book.getActiveSheetIndex());
+            assertEquals(0, book.getFirstVisibleTab());
+            var travel = book.getSheetAt(0);
+            var taxi = book.getSheetAt(1);
+            assertEquals("1、差旅费明细表-空白", travel.getSheetName());
+            assertEquals("4、的士费用明细表", taxi.getSheetName());
+            assertTrue(travel.isSelected());
+            assertFalse(taxi.isSelected());
+            int travelExtra = expand ? 1 : 0;
+            int taxiExtra = expand ? 2 : 0;
+            assertTrue(book.getPrintArea(0).endsWith("!$A$1:$K$" + (13 + travelExtra)));
+            assertTrue(book.getPrintArea(1).endsWith("!$A$1:$J$" + (15 + taxiExtra)));
+            for (int index = 0; index < 2; index++) {
+                assertEquals(SheetVisibility.VISIBLE, book.getSheetVisibility(index));
+                assertTrue(book.getSheetAt(index).getPrintSetup().getLandscape());
+                assertEquals(9, book.getSheetAt(index).getPrintSetup().getPaperSize());
+            }
+            assertEquals("测试报销人", travel.getRow(12 + travelExtra).getCell(2).getStringCellValue());
+            assertEquals("测试报销人", taxi.getRow(13 + taxiExtra).getCell(2).getStringCellValue());
+            assertEquals(LocalDate.of(2026, 11, 12), taxi.getRow(3).getCell(0).getLocalDateTimeCellValue().toLocalDate());
+            assertEquals(2, taxi.getRow(3).getCell(3).getNumericCellValue());
+            assertEquals(34.30, taxi.getRow(3).getCell(5).getNumericCellValue());
+            assertEquals(37.00, taxi.getRow(4).getCell(5).getNumericCellValue());
+            var mainTotal = travel.getRow(10 + travelExtra).getCell(6);
+            var taxiTotal = taxi.getRow(11 + taxiExtra).getCell(5);
+            double amount = expand ? 79.30 : 71.30;
+            assertEquals(CellType.NUMERIC, mainTotal.getCachedFormulaResultType());
+            assertEquals(CellType.NUMERIC, taxiTotal.getCachedFormulaResultType());
+            assertEquals(amount, mainTotal.getNumericCellValue(), 0.000001);
+            assertEquals(amount, taxiTotal.getNumericCellValue(), 0.000001);
+        }
+    }
+
+    @Test
+    void refusesTamperedOrMissingTaxiSheetAndAnUnbalancedPair() throws Exception {
+        var snapshot = travelWithAnnex(false, 0);
+        var original = scratch.resolve("附表原件.xlsx");
+        writer.write(snapshot, original);
+        var tampered = scratch.resolve("附表合计变化.xlsx");
+        try (var input = Files.newInputStream(original); var book = new XSSFWorkbook(input);
+             var output = Files.newOutputStream(tampered)) {
+            book.getSheetAt(1).getRow(11).getCell(5).setCellValue(71.32);
+            book.write(output);
+        }
+        assertThrows(IOException.class, () -> writer.evaluateAndVerify(snapshot, tampered));
+
+        var missing = scratch.resolve("附表删除.xlsx");
+        try (var input = Files.newInputStream(original); var book = new XSSFWorkbook(input);
+             var output = Files.newOutputStream(missing)) {
+            book.removeSheetAt(1);
+            book.write(output);
+        }
+        assertThrows(IOException.class, () -> writer.evaluateAndVerify(snapshot, missing));
+
+        var unbalanced = travelWithAnnex(false, 1);
+        var mismatched = scratch.resolve("主附表不符.xlsx");
+        writer.write(unbalanced, mismatched);
+        assertEquals("差旅主表与的士附表合计金额不符",
+                assertThrows(IOException.class, () -> writer.evaluateAndVerify(unbalanced, mismatched)).getMessage());
+    }
+
+    private ExportSnapshot travelWithAnnex(boolean expand, long mainAdjustment) {
+        var start = LocalDate.of(2026, 11, 12);
+        var taxiRows = IntStream.range(0, expand ? 10 : 2).mapToObj(index -> new ExpenseRow("taxi-" + index, "RIDE",
+                start.plusDays(index), null, "网约车", Map.of("route", "机场至酒店", "people", "2"),
+                Map.of("TAXI", index == 0 ? 3430L : index == 1 ? 3700L : 100L))).toList();
+        long total = taxiRows.stream().mapToLong(row -> row.amounts().get("TAXI")).sum() + mainAdjustment;
+        var travelRows = IntStream.range(0, expand ? 9 : 1).mapToObj(index -> new ExpenseRow("trip-" + index, "TRAVEL",
+                start.plusDays(index), null, "差旅费", Map.of("route", "宁波至深圳"),
+                index == 0 ? Map.of("TAXI", total) : Map.of("HOTEL", 200L))).toList();
+        return new ExportSnapshot("xlsx", "样本", scratch.toString(), CaseType.TRAVEL, 1, TemplateArchive.BUNDLED_SHA256,
+                "1", travelRows, List.of(), List.of(), null, "测试报销人", taxiRows);
     }
 
     private ExportSnapshot snapshot(CaseType type, List<ExpenseRow> rows, String name) {

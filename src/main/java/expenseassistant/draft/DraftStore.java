@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -50,9 +51,13 @@ final class DraftStore {
         List<Source> documents = new ArrayList<>();
         for (var doc : select("SELECT doc_id, sha256 FROM source_document WHERE case_id = ?",
                 row -> new SourceKey(row.getString(1), row.getString(2)), caseId)) {
+            // A parked document uses the alias whose active scan error is keeping it in the draft.
             List<Binding> paths = select("""
-                    SELECT path_id,doc_id,relative_path,path_key,present,path_error FROM source_path
-                    WHERE case_id=? AND doc_id=? ORDER BY path_id DESC
+                    SELECT path_id,doc_id,relative_path,path_key,present,path_error FROM source_path p
+                    WHERE case_id=? AND doc_id=?
+                    ORDER BY EXISTS (SELECT 1 FROM source_path err WHERE err.case_id=p.case_id
+                        AND err.path_key=p.path_key AND err.present=1 AND err.path_error IS NOT NULL) DESC,
+                        path_id DESC
                     """, DraftStore::binding, caseId, doc.id());
             if (paths.isEmpty()) {
                 continue;
@@ -195,6 +200,45 @@ final class DraftStore {
         update("UPDATE source_path SET present=0, scan_generation=? WHERE path_id=?", generation, binding.id());
     }
 
+    String previousDocument(Binding active) throws SQLException {
+        if (active == null) return null;
+        if (active.docId() != null || active.error() == null) return active.docId();
+        return select("""
+                SELECT doc_id FROM source_path WHERE case_id=? AND path_key=? AND doc_id IS NOT NULL
+                ORDER BY path_id DESC LIMIT 1
+                """, row -> row.getString(1), caseId, active.key()).stream().findFirst().orElse(null);
+    }
+
+    boolean knownFailedSource(String docId, String sha256) throws SQLException {
+        return !select("""
+                SELECT 1 FROM source_document WHERE case_id=? AND doc_id=? AND sha256=? AND parse_state='FAILED'
+                """, row -> row.getInt(1), caseId, docId, sha256).isEmpty();
+    }
+
+    void purgeConfirmedDeletedSources() throws SQLException {
+        String activeError = """
+                EXISTS (SELECT 1 FROM source_path err WHERE err.case_id=p.case_id AND err.path_key=p.path_key
+                    AND err.present=1 AND err.path_error IS NOT NULL)
+                """;
+        String deletedDocs = """
+                WITH deleted_docs AS (
+                    SELECT d.doc_id FROM source_document d WHERE d.case_id=? AND NOT EXISTS (
+                        SELECT 1 FROM source_path p WHERE p.case_id=d.case_id AND p.doc_id=d.doc_id
+                            AND (p.present=1 OR %s)
+                    )
+                )
+                """.formatted(activeError);
+        update(deletedDocs + """
+                DELETE FROM field_override WHERE case_id=? AND field_key='SOURCE_VERSION'
+                    AND target_id IN (SELECT doc_id FROM deleted_docs)
+                """, caseId, caseId);
+        update(deletedDocs + """
+                DELETE FROM source_path AS p WHERE p.case_id=? AND p.present=0
+                    AND (p.doc_id IN (SELECT doc_id FROM deleted_docs) OR (p.doc_id IS NULL AND NOT %s))
+                """.formatted(activeError), caseId, caseId);
+        update(deletedDocs + "DELETE FROM source_document WHERE doc_id IN (SELECT doc_id FROM deleted_docs)", caseId);
+    }
+
     List<UnavailableSource> pathErrors() throws SQLException {
         return select("""
                 SELECT doc_id,relative_path,path_error FROM source_path
@@ -295,6 +339,25 @@ final class DraftStore {
 
     void removeOverride(String itemId, String fieldKey) throws SQLException {
         update("DELETE FROM field_override WHERE case_id=? AND target_id=? AND field_key=?", caseId, itemId, fieldKey);
+    }
+
+    void pruneStaleOverrides(DraftProjection.RetainedEvidence retained, Set<String> activeErrorPaths,
+                             List<OverrideView> overrides) throws SQLException {
+        for (var override : overrides) {
+            String target = override.targetId();
+            String key = override.fieldKey();
+            boolean stale;
+            if (key.equals(DraftProjection.SOURCE_VERSION)) {
+                stale = !retained.docIds().contains(target);
+            } else if (key.startsWith(DraftProjection.PATH)) {
+                stale = !activeErrorPaths.contains(key.substring(DraftProjection.PATH.length()));
+            } else {
+                boolean deletedLink = key.startsWith(DraftProjection.LINK)
+                        && !retained.pageUnitIds().contains(key.substring(DraftProjection.LINK.length()));
+                stale = deletedLink || !caseId.equals(target) && !retained.protectedItemIds().contains(target);
+            }
+            if (stale) removeOverride(target, key);
+        }
     }
 
     List<AttachmentSetting> settings() throws SQLException {

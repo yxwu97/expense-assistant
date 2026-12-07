@@ -11,13 +11,18 @@ import expenseassistant.draft.DraftService;
 import expenseassistant.intake.PathPolicy;
 import expenseassistant.intake.ScanService;
 import expenseassistant.matching.ExpenseAmounts.Component;
+import expenseassistant.matching.ExpenseMatcher.Role;
 import expenseassistant.output.ExportService.Boundary;
 import expenseassistant.output.ExportService.FileKind;
 import expenseassistant.output.ExportService.Record;
 import expenseassistant.output.ExportService.State;
 import expenseassistant.platform.AppPaths;
 import expenseassistant.platform.ReimburserSettings;
+import expenseassistant.recognition.OcrWorkspace;
+import expenseassistant.recognition.PageParser;
+import expenseassistant.recognition.PageResult.Kind;
 import expenseassistant.recognition.RecognitionService;
+import expenseassistant.recognition.TesseractRunner;
 import expenseassistant.store.Database;
 import expenseassistant.store.InstanceLock;
 import expenseassistant.store.StoreException;
@@ -48,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -495,6 +501,132 @@ class ExportRecoveryTest {
         }
     }
 
+    @Test
+    void legacyTaxiSnapshotReplaysThenUsesPersistedRowsAndRescansIntoRecoveredSplitPair() throws Exception {
+        Path directory = testDirectory.toRealPath();
+        var service = services(directory, null, ExportPublisher::atomicMove, (point, record) -> {},
+                ExportRecoveryTest::withoutOcr);
+        Path batch = directory.resolve("差旅样本");
+        SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
+        var current = service.cases().openCase(batch, batch.resolve("深圳出差-2026.11.12~13"));
+        var draft = seedLegacyTaxiEvidence(service, rescan(service, current));
+        var fixture = new Fixture(directory, service, draft.info().id(), draft.info().revision(),
+                draft.info().folder(), service.paths().defaultOutputRoot());
+        var old = seedLegacyTaxiPair(fixture, draft);
+        assertEquals(old, fixture.generate("legacy-taxi"));
+        verifyPair(service, old);
+        assertTaxiSheets(old, List.of());
+        var manual = fixture.generate("same-revision-taxi");
+        assertEquals(draft.info().revision(), manual.revision());
+        var unchanged = service.drafts().load(fixture.caseId());
+        assertEquals(draft.info().revision(), unchanged.info().revision());
+        assertEquals(draft.links(), unchanged.links());
+        assertTaxiSheets(manual, List.of(71.30));
+        verifyPair(service, manual);
+
+        var upgraded = rescan(service, draft.info());
+        assertTrue(upgraded.info().revision() > draft.info().revision());
+        assertTrue(upgraded.sources().stream().flatMap(source -> source.pages().stream())
+                .allMatch(page -> PageParser.VERSION.equals(page.parserVersion())));
+        var after = ExportSnapshot.fromDraft(upgraded);
+        assertVoucherFollowsHotelInvoice(after);
+        var revised = new Fixture(directory, service, fixture.caseId(), upgraded.info().revision(),
+                fixture.source(), fixture.destination());
+        var staged = interruptedAtManifest(revised);
+        assertEquals(State.READY_TO_PUBLISH, staged.state());
+        var reopened = services(directory, null, ExportPublisher::atomicMove, (point, record) -> {});
+        Record recovered;
+        try (var lock = InstanceLock.acquire(reopened.paths().dataDirectory())) {
+            recovered = reopened.exports().recover().getFirst();
+        }
+        assertEquals(staged.exportId(), recovered.exportId());
+        assertEquals(State.SUCCEEDED, recovered.state());
+        assertTaxiSheets(recovered, List.of(34.30, 37.00));
+        new WordWriter().verify(after, recovered.file(FileKind.DOCX).path());
+        verifyPair(reopened, recovered);
+        assertEquals(old, reopened.exports().generate(fixture.caseId(), fixture.revision(),
+                fixture.destination(), "legacy-taxi"));
+        verifyPair(reopened, old);
+    }
+
+    private static CaseView rescan(Services service, CaseService.CaseInfo info) {
+        try (var ticket = service.scans().begin(info.id(), info.revision())) {
+            return service.drafts().mergeScan(service.scans().scan(ticket));
+        }
+    }
+
+    private static CaseView seedLegacyTaxiEvidence(Services service, CaseView view) {
+        var voucher = view.sources().stream().filter(source -> "付款凭证01.jpg".equals(source.relativePath()))
+                .findFirst().orElseThrow();
+        assertEquals(Kind.UNKNOWN, voucher.pages().getFirst().kind());
+        String id = view.info().id();
+        Database.open(service.paths().databaseFile()).transaction(connection -> {
+            update(connection, "DELETE FROM expense_evidence WHERE unit_id=?", voucher.units().getFirst().unitId());
+            update(connection, "UPDATE document_page SET warnings=? WHERE case_id=?", "{\"version\":\"5\",\"warnings\":[]}", id);
+            update(connection, "UPDATE field_candidate SET parser_version='5' WHERE case_id=?", id);
+            return null;
+        });
+        var legacy = service.drafts().load(id);
+        assertEquals(1, legacy.unassignedCount());
+        var legacyTrip = legacy.sources().stream().flatMap(source -> source.pages().stream())
+                .filter(page -> page.kind() == Kind.TRIP_STATEMENT).findFirst().orElseThrow();
+        assertEquals("5", legacyTrip.parserVersion());
+        assertEquals(List.of(3430L, 3700L), legacyTrip.segments().stream().map(segment -> segment.minor()).toList());
+        return legacy;
+    }
+
+    private static Record seedLegacyTaxiPair(Fixture fixture, CaseView draft) throws IOException {
+        var saved = fixture.generate("legacy-taxi");
+        assertEquals(State.SUCCEEDED, saved.state(), saved.message());
+        var snapshot = ExportSnapshot.fromDraft(draft);
+        assertEquals(1, snapshot.taxiRows().size());
+        var legacy = new ExportSnapshot(snapshot.caseId(), snapshot.caseName(), snapshot.caseFolder(), snapshot.type(),
+                snapshot.revision(), snapshot.templateHash(), snapshot.ruleVersion(), snapshot.rows(), snapshot.pages(),
+                snapshot.unavailable(), snapshot.audit(), snapshot.reimburser());
+        var xlsx = saved.file(FileKind.XLSX).path();
+        Files.delete(xlsx);
+        new ExcelWriter(new TemplateCatalog(new TemplateArchive(fixture.paths().dataDirectory()))).write(legacy, xlsx);
+        var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        var oldJson = (ObjectNode) mapper.valueToTree(legacy);
+        oldJson.remove("taxiRows");
+        assertTrue(mapper.treeToValue(oldJson, ExportSnapshot.class).taxiRows().isEmpty());
+        String digest = TemplateArchive.sha256(xlsx);
+        long size = Files.size(xlsx);
+        Database.open(fixture.paths().databaseFile()).transaction(connection -> {
+            update(connection, "UPDATE export_record SET snapshot_json=? WHERE export_id=?", oldJson.toString(), saved.exportId());
+            update(connection, "UPDATE export_file SET sha256=?,size=? WHERE export_id=? AND kind='XLSX'",
+                    digest, size, saved.exportId());
+            return null;
+        });
+        return fixture.services().exports().query(saved.exportId());
+    }
+
+    private static void assertTaxiSheets(Record result, List<Double> amounts) throws IOException {
+        try (var input = Files.newInputStream(result.file(FileKind.XLSX).path()); var workbook = new XSSFWorkbook(input)) {
+            assertEquals(amounts.isEmpty() ? 1 : 2, workbook.getNumberOfSheets());
+            assertEquals(71.30, workbook.getSheetAt(0).getRow(10).getCell(6).getNumericCellValue(), 0.000001);
+            if (amounts.isEmpty()) return;
+
+            var taxi = workbook.getSheetAt(1);
+            assertEquals("4、的士费用明细表", taxi.getSheetName());
+            for (int index = 0; index < amounts.size(); index++) {
+                assertEquals(amounts.get(index), taxi.getRow(3 + index).getCell(5).getNumericCellValue(), 0.000001);
+            }
+            assertNull(taxi.getRow(3 + amounts.size()).getCell(5, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL));
+            assertEquals(71.30, taxi.getRow(11).getCell(5).getNumericCellValue(), 0.000001);
+        }
+    }
+
+    private static void assertVoucherFollowsHotelInvoice(ExportSnapshot snapshot) {
+        var pages = snapshot.pages();
+        var voucher = pages.stream().filter(page -> "付款凭证01.jpg".equals(page.relativePath())).findFirst().orElseThrow();
+        assertEquals(Role.SUPPORT, voucher.role());
+        int index = pages.indexOf(voucher);
+        assertTrue(index > 0);
+        assertEquals(voucher.itemIds(), pages.get(index - 1).itemIds());
+        assertEquals(Role.CHARGE, pages.get(index - 1).role());
+    }
+
     private static Record seedLegacyTravelPair(Services service, CaseView draft, Path output) throws IOException {
         var saved = service.exports().generate(draft.info().id(), draft.info().revision(), output, "legacy-travel");
         assertEquals(State.SUCCEEDED, saved.state(), saved.message());
@@ -635,6 +767,11 @@ class ExportRecoveryTest {
     }
 
     private static Services services(Path directory, Path cache, ExportPublisher.Move move, ExportService.Checkpoint callback) {
+        return services(directory, cache, move, callback, RecognitionService::fromPaths);
+    }
+
+    private static Services services(Path directory, Path cache, ExportPublisher.Move move, ExportService.Checkpoint callback,
+                                     Function<AppPaths, RecognitionService> recognition) {
         var paths = new AppPaths(directory, directory.resolve("app-data"),
                 cache != null ? cache : directory.resolve("app-cache"), directory.resolve("成品目录"));
         var db = Database.open(paths.databaseFile());
@@ -644,9 +781,15 @@ class ExportRecoveryTest {
         var cases = new CaseService(db, policy);
         var jobs = new CaseJobs();
         var scans = new ScanService(cases, policy, jobs);
-        var drafts = new DraftService(db, jobs, RecognitionService.fromPaths(paths));
+        var drafts = new DraftService(db, jobs, recognition.apply(paths));
         var output = new ExportService(db, jobs, policy, new TemplateCatalog(archive), paths, move, callback);
         return new Services(paths, cases, scans, drafts, output);
+    }
+
+    private static RecognitionService withoutOcr(AppPaths app) {
+        var workspace = new OcrWorkspace(app.cacheDirectory());
+        var unavailable = app.installDirectory().resolve("unavailable-ocr");
+        return new RecognitionService(new TesseractRunner(unavailable, unavailable, workspace), workspace);
     }
 
     private static Process startProbe(Fixture fixture, Boundary boundary) throws IOException {

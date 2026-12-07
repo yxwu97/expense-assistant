@@ -212,6 +212,42 @@ class TravelSummaryRowsTest {
     }
 
     @Test
+    void paymentVoucherDatesCannotDisplaceInvoiceDatesOrChangeTravelRowsAfterRelinking() {
+        var shenzhen = row("shenzhen", "FLIGHT", day(12), day(12), Map.of("origin", "宁波", "destination", "深圳"),
+                Map.of("TRANSPORT", 200L));
+        var hangzhou = row("hangzhou", "RAIL", day(14), day(14), Map.of("origin", "宁波", "destination", "杭州"),
+                Map.of("TRANSPORT", 300L));
+        var stayA = row("hotel-a", "HOTEL", day(12), day(13), Map.of("destination", "深圳", "nights", "1"),
+                Map.of("HOTEL", 800L));
+        var stayB = row("hotel-b", "HOTEL", day(14), day(15), Map.of("destination", "杭州", "nights", "1"),
+                Map.of("HOTEL", 900L));
+        var invoices = withEvidence(fixture("测试行程", List.of()), Map.of(stayA,
+                evidence("a", "HOTEL", "住宿发票甲.pdf", candidate("startDate", day(12).toString())), stayB,
+                evidence("b", "HOTEL", "住宿发票乙.pdf", candidate("startDate", day(14).toString()))));
+        var rows = List.of(shenzhen, hangzhou, stayA, stayB);
+        var expected = TravelSummaryRows.summarize(invoices, rows);
+        assertEquals(List.of(day(12), day(14)), expected.stream().map(ExpenseRow::startDate).toList());
+        assertEquals(List.of(800L, 900L), expected.stream().map(row -> row.amounts().get("HOTEL")).toList());
+        assertEquals(expected, TravelSummaryRows.summarize(withPaymentVoucher(invoices, stayA), rows));
+        assertEquals(expected, TravelSummaryRows.summarize(withPaymentVoucher(invoices, stayB), rows));
+    }
+
+    private static CaseView withPaymentVoucher(CaseView view, ExpenseRow stay) {
+        var page = new PageResult(1, PageResult.Kind.PAYMENT_VOUCHER, true,
+                List.of(candidate("subtype", "HOTEL"), candidate("startDate", day(16).toString()),
+                        candidate("endDate", day(17).toString())),
+                List.of(), List.of(), List.of(), PageParser.VERSION);
+        var voucher = new Evidence("voucher", "voucher", "voucher", "酒店付款截图.jpg", List.of(page));
+        var sources = new ArrayList<>(view.sources());
+        sources.add(new CaseView.Source(voucher.docId(), voucher.sha256(), voucher.relativePath(),
+                List.of(voucher.relativePath()), false, null, voucher.pages(), List.of(voucher)));
+        var links = new ArrayList<>(view.links());
+        links.add(new ExpenseMatcher.Link(stay.itemId(), voucher.unitId(), ExpenseMatcher.Role.SUPPORT, "住宿佐证"));
+        return new CaseView(view.info(), view.items(), sources, links, view.claims(), view.duplicateUnitIds(),
+                view.attachments(), view.unavailable(), view.overrides(), view.attachmentSettings());
+    }
+
+    @Test
     void ticketlessCheckoutAndConflictingDirectoryCannotProvideDeparture() {
         var hotel = row("hotel", "HOTEL", day(15), day(16), Map.of("vehicle", "随车", "nights", "1"),
                 Map.of("HOTEL", 500L));

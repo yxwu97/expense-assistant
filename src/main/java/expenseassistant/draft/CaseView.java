@@ -3,9 +3,12 @@ package expenseassistant.draft;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import expenseassistant.casework.CaseService.CaseInfo;
+import expenseassistant.draft.DraftProjection.ConfirmedAmount;
 import expenseassistant.matching.ExpenseAmounts;
+import expenseassistant.matching.ExpenseAmounts.Component;
 import expenseassistant.matching.ExpenseMatcher.Claim;
 import expenseassistant.matching.ExpenseMatcher.Evidence;
 import expenseassistant.matching.ExpenseMatcher.Item;
@@ -37,6 +40,23 @@ public record CaseView(CaseInfo info, List<Item> items, List<Source> sources,
 
     public long unresolvedCount() {
         return items.stream().filter(item -> !item.reviewReasons().isEmpty()).map(Item::id).distinct().count();
+    }
+
+    public boolean isAmountCleared(String itemId, Component component) {
+        var override = overrides.stream().filter(value -> itemId.equals(value.targetId())
+                && (DraftProjection.AMOUNT + component.name()).equals(value.fieldKey())
+                && ("SET".equals(value.action()) || "CLEAR".equals(value.action()) && value.value() == null))
+                .findFirst().orElse(null);
+        if (override == null) {
+            return false;
+        }
+        var cleared = DraftStore.decode(override.value(), ConfirmedAmount.class);
+        if (cleared != null && cleared.minor() != null) {
+            return false;
+        }
+        var evidence = sources.stream().filter(source -> !source.missing()).flatMap(source -> source.units().stream())
+                .collect(Collectors.toMap(Evidence::unitId, unit -> unit));
+        return DraftProjection.hashes(itemId, links, evidence).containsAll(override.sourceHashes());
     }
 
     public long unassignedCount() {

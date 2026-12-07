@@ -8,10 +8,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
@@ -47,7 +49,7 @@ class RecognitionServiceTest {
         };
         var service = new RecognitionService(ocr, workspace);
         for (var fixture : samples) {
-            if ("APPLE_RECEIPT".equals(fixture.kind())) {
+            if (Set.of("APPLE_RECEIPT", "PAYMENT_VOUCHER").contains(fixture.kind())) {
                 continue;
             }
             var actual = service.extract(batch.resolve(fixture.relativePath()), fixture.sha256(), fixture.id());
@@ -67,7 +69,7 @@ class RecognitionServiceTest {
             if ("P03".equals(fixture.id())) assertEquals("1", page.value("nights"));
             if ("P16".equals(fixture.id())) assertNull(page.value("nights"));
             if (expected.containsKey("segmentAmounts")) {
-                assertEquals(List.of(7300L, 5800L), page.segments().stream().map(PageResult.TripSegment::minor).toList());
+                assertSegments(page, expected, fixture.id());
             }
             if (expected.containsKey("invoiceCount")) {
                 assertEquals(5, page.summaryReferences().stream().map(PageResult.SummaryReference::invoiceKey).distinct().count(),
@@ -76,6 +78,116 @@ class RecognitionServiceTest {
             }
         }
         assertEquals(List.of("P16"), attempts);
+        assertWorkspaceEmpty();
+    }
+
+    private static void assertSegments(PageResult page, java.util.Map<String, String> expected, String id) throws Exception {
+        var amounts = java.util.Arrays.stream(expected.get("segmentAmounts").split(","))
+                .map(amount -> new java.math.BigDecimal(amount).movePointRight(2).longValueExact()).toList();
+        assertEquals(amounts, page.segments().stream().map(PageResult.TripSegment::minor).toList(), id);
+        assertEquals(expected.get("startDate"), page.value("startDate"), id);
+        assertEquals(expected.get("endDate"), page.value("endDate"), id);
+        assertEquals(LocalDate.parse(expected.get("startDate")), page.segments().getFirst().start(), id);
+        assertEquals(LocalDate.parse(expected.get("endDate")), page.segments().getLast().start(), id);
+        if ("P18".equals(id)) {
+            var first = page.segments().getFirst();
+            var last = page.segments().getLast();
+            assertEquals(expected.get("outboundOriginSha256"), sha(first.origin()), id);
+            assertEquals(expected.get("outboundDestinationSha256"), sha(first.destination()), id);
+            assertEquals(expected.get("returnOriginSha256"), sha(last.origin()), id);
+            assertEquals(expected.get("returnDestinationSha256"), sha(last.destination()), id);
+        }
+    }
+
+    @Test
+    void compactTripRowsRequireAmountReconciliation() {
+        String text = """
+                滴滴行程单
+                行程起止日期：2026-11-12 至 2026-11-13
+                合计 71.30 元
+                1 快车 11-12 06: 34 深圳市 东门 机场 15.3 34.30
+                2 快车 11-13 19: 48 深圳市 机场 东门 15.6 37.00
+                """;
+        var trip = parsed(text);
+        assertEquals(List.of(3430L, 3700L), trip.segments().stream().map(PageResult.TripSegment::minor).toList());
+        assertEquals("东门", trip.segments().getFirst().origin());
+        var inconsistent = parsed(text.replace("71.30", "71.31"));
+        assertTrue(inconsistent.segments().isEmpty());
+        assertTrue(inconsistent.warnings().contains("TRIP_SEGMENTS_UNVERIFIED"));
+    }
+
+    @Test
+    void hotelPaymentUsesLabelledStayDatesAndExplicitMerchantOrder() {
+        String text = """
+                已完成
+                预订酒店 房型详情 酒店附近 12 公里
+                在线付 ？ ¥500.00
+                订单编号： hotel010
+                转账单号： transfer01
+                交易单号： transaction01
+                商户单号： channel01
+                支付订单号： channel02
+                限时取消 2026年11月13日 00:00
+                入住：11月12日 离店：11月13日 1 晚
+                """;
+        var page = parsed(text);
+        assertEquals(Kind.PAYMENT_VOUCHER, page.kind());
+        assertEquals("HOTEL", page.value("subtype"));
+        assertEquals("HOTEL010", page.value("orderKey"));
+        assertEquals(50000L, page.faceMinor());
+        assertEquals("1", page.value("nights"));
+        assertEquals("2026-11-12", page.value("startDate"));
+        assertEquals("2026-11-13", page.value("endDate"));
+        assertTrue(new PageParser().reliable(page));
+        assertNull(parsed(text.replace("入住：11月12日 ", "")).value("startDate"));
+        assertNull(parsed(text.replace("入住：11月12日", "入住：11月14日")).value("startDate"));
+        assertNull(parsed(text.replace("2026年", "")).value("startDate"));
+        assertNull(parsed(text.replace("订单编号： hotel010", "")).value("orderKey"));
+    }
+
+    @Test
+    void transferPaymentAmountConflictsAndOtherPurposeRemainVisible() {
+        String text = "微信转账\n¥365.00\n已被接收\n¥365.00\n账单详情\n订单号： ab1203\n交易单号： 123456";
+        var page = parsed(text);
+        assertEquals(Kind.PAYMENT_VOUCHER, page.kind());
+        assertNull(page.value("subtype"));
+        assertEquals(36500L, page.faceMinor());
+        assertEquals("AB1203", page.value("orderKey"));
+        var conflict = parsed(text + "\n支付金额： ¥366");
+        assertTrue(conflict.warnings().contains("AMOUNT_CONFLICT"));
+        assertNull(conflict.value("gross"));
+        assertFalse(new PageParser().reliable(conflict));
+        assertEquals("OTHER", parsed(text + "\n餐饮").value("voucherPurpose"));
+        var unknown = parsed("餐饮\n欢迎再次光临");
+        assertEquals(Kind.UNKNOWN, unknown.kind());
+        assertEquals("OTHER", unknown.value("voucherPurpose"));
+    }
+
+    @Test
+    void realPaymentVoucherImagesKeepOnlyRecognizedPaymentAndStayFacts() throws Exception {
+        String configured = System.getProperty("expenseassistant.ocrRoot");
+        assumeTrue(configured != null && !configured.isBlank(), "需指定经校验的 OCR 组件目录");
+        Path root = Path.of(configured);
+        var workspace = new OcrWorkspace(scratch);
+        var runner = new TesseractRunner(root.resolve(isWindows() ? "bin/tesseract.exe" : "bin/tesseract"),
+                root.resolve("share/tessdata"), workspace);
+        assertTrue(runner.available());
+        var service = new RecognitionService(runner, workspace);
+        Path copy = scratch.resolve("付款凭证样本");
+        for (var fixture : SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), copy)) {
+            if (!"PAYMENT_VOUCHER".equals(fixture.kind())) {
+                continue;
+            }
+            var pages = service.extract(copy.resolve(fixture.relativePath()), fixture.sha256(), fixture.id());
+            assertEquals(fixture.pages(), pages.size(), fixture.id());
+            var page = pages.getFirst();
+            assertEquals(Kind.PAYMENT_VOUCHER, page.kind(), fixture.id());
+            for (String key : List.of("gross", "currency", "subtype", "nights", "startDate", "endDate")) {
+                assertEquals(fixture.expected().get(key), page.value(key), fixture.id() + " " + key);
+            }
+            assertEquals(Method.OCR, page.field("gross").orElseThrow().method(), fixture.id());
+            assertNotNull(page.field("gross").orElseThrow().bounds(), fixture.id());
+        }
         assertWorkspaceEmpty();
     }
 

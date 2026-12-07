@@ -1,8 +1,10 @@
 package expenseassistant.matching;
 
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -226,6 +228,133 @@ class ExpenseMatcherTest {
 
     private static Evidence source(String id, String path, Kind kind, Map<String, String> fields) {
         return source(id, path, kind, fields, List.of());
+    }
+
+    @Test
+    void hotelVouchersUseTheUniqueOrderKeyAcrossSameAmountInvoices() {
+        var first = hotelInvoice("1", "住宿1.pdf", "ORDER101", "500.00", Map.of());
+        var second = hotelInvoice("2", "住宿2.pdf", "ORDER102", "500.00", Map.of());
+        var voucher = source("transfer", "付款凭证01.jpg", Kind.PAYMENT_VOUCHER,
+                Map.of("orderKey", "ORDER102", "gross", "500.00", "currency", "CNY"));
+        var ambiguous = source("ambiguous", "付款凭证02.jpg", Kind.PAYMENT_VOUCHER,
+                Map.of("subtype", "HOTEL", "gross", "500.00", "currency", "CNY"));
+        var result = matcher.propose("case", CaseType.TRAVEL, List.of(first, second, voucher, ambiguous), Map.of());
+        String selected = result.links().stream().filter(link -> link.unitId().equals(second.unitId()))
+                .findFirst().orElseThrow().itemId();
+        assertEquals(List.of(new ExpenseMatcher.Link(selected, voucher.unitId(), Role.SUPPORT, "住宿付款凭证")),
+                result.links().stream().filter(link -> link.role() == Role.SUPPORT).toList());
+        assertEquals(2, result.claims().size());
+        assertEquals(100000L, ExpenseAmounts.confirmedTotal(CaseType.TRAVEL, result.items()));
+    }
+
+    @Test
+    void uniqueHotelUsesOnlyEligiblePaymentTailOrTheStatedInvoiceFilenameAmount() {
+        var invoice = hotelInvoice("1", "住宿票-365元.pdf", null, "364.65", Map.of());
+        var namedAmount = hotelInvoice("2", "住宿票-370元.pdf", null, "364.65", Map.of());
+        var atBoundary = transfer("one-yuan", "账单详情01.jpg", "365.65");
+        var exceeded = transfer("over-cap", "账单详情02.jpg", "365.66");
+        var lower = transfer("lower", "账单详情03.jpg", "364.64");
+        var meal = source("meal", "付款凭证04.jpg", Kind.PAYMENT_VOUCHER,
+                Map.of("gross", "365.00", "currency", "CNY", "voucherPurpose", "OTHER"));
+        var ride = transfer("ride", "打车付款凭证05.jpg", "365.00");
+        var wrong = transfer("wrong", "付款凭证06.jpg", "88.00");
+        var exactSample = transfer("sample", "付款凭证07.jpg", "365.00");
+        var eligibleName = transfer("filename", "付款凭证08.jpg", "370.00");
+        var result = matcher.propose("case", CaseType.TRAVEL,
+                List.of(invoice, atBoundary, exceeded, lower, meal, ride, wrong, exactSample), Map.of());
+        assertEquals(Set.of(atBoundary.unitId(), exactSample.unitId()), supportUnits(result));
+        assertEquals(36465L, ExpenseAmounts.confirmedTotal(CaseType.TRAVEL, result.items()));
+        assertEquals(1, result.claims().size());
+        assertEquals(Set.of(eligibleName.unitId()), supportUnits(matcher.propose("case", CaseType.TRAVEL,
+                List.of(namedAmount, eligibleName), Map.of())));
+        assertTrue(matcher.propose("case", CaseType.TRAVEL, List.of(meal, ride, wrong), Map.of()).items().isEmpty());
+    }
+
+    @Test
+    void unknownImagesUseTheDedicatedNameAndAvailableHotelEvidence() {
+        var invoice = hotelInvoice("1", "住宿1.pdf", null, "500.00", Map.of());
+        var named = source("named", "付款凭证01.jpg", Kind.UNKNOWN, Map.of());
+        var unreadableMeal = source("meal", "付款凭证02.jpg", Kind.UNKNOWN, Map.of("voucherPurpose", "OTHER"));
+        var differentlyNamed = source("unnamed", "无用途说明03.jpg", Kind.UNKNOWN, Map.of());
+        var pdf = source("pdf", "付款凭证04.pdf", Kind.UNKNOWN, Map.of());
+        var hotel = source("hotel", "酒店付款凭证05.png", Kind.UNKNOWN, Map.of());
+        var otherPending = source("other", "待核对机票.pdf", Kind.INVOICE, Map.of("subtype", "FLIGHT"));
+        assertEquals(Set.of(named.unitId(), hotel.unitId()), supportUnits(matcher.propose("case", CaseType.TRAVEL,
+                List.of(invoice, named, unreadableMeal, differentlyNamed, pdf, hotel), Map.of())));
+        assertEquals(Set.of(hotel.unitId()), supportUnits(matcher.propose("case", CaseType.TRAVEL,
+                List.of(invoice, named, hotel, otherPending), Map.of())));
+        var unnamedHotel = matcher.propose("case", CaseType.TRAVEL, List.of(hotel), Map.of());
+        assertNull(unnamedHotel.items().getFirst().amounts().get(Component.HOTEL).confirmedMinor());
+    }
+
+    @Test
+    void sameOrderPendingStayKeepsDistinctScreensAndIgnoresOnlyByteCopies() {
+        var fields = Map.of("subtype", "HOTEL", "orderKey", "ORDER103", "gross", "758.60", "currency", "CNY",
+                "nights", "2", "startDate", "2026-12-02", "endDate", "2026-12-04");
+        var booking = source("booking", "订单1.jpg", Kind.PAYMENT_VOUCHER, fields);
+        var payment = source("payment", "订单2.jpg", Kind.PAYMENT_VOUCHER,
+                Map.of("orderKey", "ORDER103", "gross", "758.60", "currency", "CNY"));
+        var copy = new Evidence("copy", "copy", booking.sha256(), "订单3.jpg", booking.pages());
+        var result = matcher.propose("case", CaseType.TRAVEL, List.of(booking, payment, copy), Map.of());
+        var item = result.items().getFirst();
+        assertEquals(1, result.items().size());
+        assertEquals(ExpenseMatcher.stableId("case", "payment-voucher:ORDER103"), item.id());
+        assertEquals("758.60", item.amounts().get(Component.HOTEL).faceValue());
+        assertNull(item.amounts().get(Component.HOTEL).confirmedMinor());
+        assertTrue(item.reviewReasons().contains("AMOUNT_NEEDS_REVIEW"));
+        assertEquals("2", item.fields().get("nights"));
+        assertEquals(LocalDate.parse("2026-12-02"), item.startDate());
+        assertEquals(Set.of(booking.unitId(), payment.unitId()), supportUnits(result));
+        assertEquals(Set.of(copy.unitId()), result.duplicates());
+        assertTrue(result.claims().isEmpty());
+        assertTrue(matcher.propose("case", CaseType.OTHER, List.of(booking, payment), Map.of()).items().isEmpty());
+    }
+
+    @Test
+    void conflictingPaymentFieldsStayBlankAndInvoiceFieldsRemainAuthoritative() {
+        var booking = source("booking", "订单1.jpg", Kind.PAYMENT_VOUCHER, Map.of(
+                "subtype", "HOTEL", "orderKey", "ORDER103", "nights", "2", "startDate", "2026-12-02"));
+        var agreeing = source("agreeing", "订单2.jpg", Kind.PAYMENT_VOUCHER, Map.of(
+                "subtype", "HOTEL", "orderKey", "ORDER103", "nights", "2", "startDate", "2026-12-02"));
+        var conflict = source("conflict", "订单3.jpg", Kind.PAYMENT_VOUCHER, Map.of(
+                "subtype", "HOTEL", "orderKey", "ORDER103", "nights", "3", "startDate", "2026-12-03"));
+        var agreed = matcher.propose("case", CaseType.TRAVEL, List.of(booking, agreeing), Map.of());
+        assertEquals("2", agreed.items().getFirst().fields().get("nights"));
+        assertEquals(Set.of(booking.unitId(), agreeing.unitId()), supportUnits(agreed));
+        var pending = matcher.propose("case", CaseType.TRAVEL, List.of(booking, conflict), Map.of());
+        assertNull(pending.items().getFirst().fields().get("nights"));
+        assertNull(pending.items().getFirst().startDate());
+        assertEquals(Set.of(booking.unitId(), conflict.unitId()), supportUnits(pending));
+        var invoice = hotelInvoice("1", "住宿1.pdf", "ORDER103", "500.00",
+                Map.of("nights", "1", "startDate", "2026-12-02", "endDate", "2026-12-04"));
+        var billed = matcher.propose("case", CaseType.TRAVEL, List.of(invoice, booking, conflict), Map.of());
+        assertEquals("1", billed.items().getFirst().fields().get("nights"));
+        assertEquals(LocalDate.parse("2026-12-02"), billed.items().getFirst().startDate());
+        assertEquals(LocalDate.parse("2026-12-04"), billed.items().getFirst().endDate());
+        assertEquals(Set.of(booking.unitId()), supportUnits(billed));
+
+        var checkoutOnly = hotelInvoice("2", "住宿2.pdf", "ORDER103", "500.00", Map.of("endDate", "2026-12-02"));
+        var contradictoryArrival = matcher.propose("case", CaseType.TRAVEL, List.of(checkoutOnly, conflict), Map.of());
+        assertTrue(supportUnits(contradictoryArrival).isEmpty());
+    }
+
+    private static Set<String> supportUnits(ExpenseMatcher.MatchResult result) {
+        return result.links().stream().filter(link -> link.role() == Role.SUPPORT)
+                .map(ExpenseMatcher.Link::unitId).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static Evidence transfer(String id, String path, String gross) {
+        return source(id, path, Kind.PAYMENT_VOUCHER, Map.of("gross", gross, "currency", "CNY"));
+    }
+
+    private static Evidence hotelInvoice(String id, String path, String order, String gross, Map<String, String> other) {
+        var fields = new LinkedHashMap<>(other);
+        fields.put("subtype", "HOTEL");
+        fields.put("gross", gross);
+        fields.put("currency", "CNY");
+        fields.put("invoiceNumber", "1000000000000000000" + id);
+        if (order != null) fields.put("orderKey", order);
+        return source(id, path, Kind.INVOICE, fields);
     }
 
     private static Evidence source(String id, String path, Kind kind, Map<String, String> fields,

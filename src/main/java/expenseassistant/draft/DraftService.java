@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import expenseassistant.casework.CaseException;
 import expenseassistant.casework.CaseJobs;
@@ -37,6 +38,7 @@ import expenseassistant.matching.ExpenseMatcher.Item;
 import expenseassistant.matching.ExpenseMatcher.Role;
 import expenseassistant.output.ExportSnapshot;
 import expenseassistant.output.ExportSnapshot.Layout;
+import expenseassistant.output.ExportSnapshot.UnavailableSource;
 import expenseassistant.output.TemplateArchive;
 import expenseassistant.recognition.PageParser;
 import expenseassistant.recognition.PageResult;
@@ -222,7 +224,7 @@ public final class DraftService {
             var before = read(connection, current);
             var store = new DraftStore(connection, job.caseId());
             bindScan(store, staged, issues, ticket.generation(), current.revision() + 1);
-            var after = refresh(store, current, before);
+            var after = refresh(store, current, before, true);
             saveRevision(store, before, after, ticket.generation());
             return read(connection, CaseService.load(connection, current.id()));
         }));
@@ -273,13 +275,20 @@ public final class DraftService {
                                  long generation, long revision) throws SQLException {
         var previouslyBound = store.activeBindings();
         Set<String> previouslyPresent = new HashSet<>();
+        var previousByPath = previouslyBound.stream().collect(Collectors.toMap(DraftStore.Binding::key, binding -> binding));
         previouslyBound.stream().map(DraftStore.Binding::docId).filter(Objects::nonNull).forEach(previouslyPresent::add);
         Set<String> stillActive = new HashSet<>();
+        var pathIssues = new ArrayList<>(issues);
         for (var source : staged) {
             var file = source.file();
+            String priorAtPath = store.previousDocument(previousByPath.get(file.pathKey()));
+            if (priorAtPath != null && !source.pages().isEmpty() && source.pages().stream().allMatch(page ->
+                    !page.renderable() && page.warnings().contains("PAGE_UNRENDERABLE"))
+                    && !store.knownFailedSource(priorAtPath, file.sha256())) {
+                pathIssues.add(new PathIssue(file.relativePath(), file.pathKey(), "PAGE_UNRENDERABLE", false));
+                continue;
+            }
             String docId = store.putSource(file, source.pages());
-            var priorAtPath = previouslyBound.stream().filter(path -> path.key().equals(file.pathKey()))
-                    .map(DraftStore.Binding::docId).filter(Objects::nonNull).findFirst().orElse(null);
             if (priorAtPath != null && !docId.equals(priorAtPath) && !previouslyPresent.contains(docId)) {
                 store.putOverride(new OverrideView(docId, DraftProjection.SOURCE_VERSION, "PENDING", priorAtPath,
                         List.of(file.sha256()), revision));
@@ -288,30 +297,33 @@ public final class DraftService {
             stillActive.add(file.pathKey());
         }
         Set<String> explicitlyFlagged = new HashSet<>();
-        for (PathIssue issue : issues) {
+        for (PathIssue issue : pathIssues) {
             explicitlyFlagged.add(issue.pathKey());
-            String previousDoc = previouslyBound.stream().filter(path -> path.key().equals(issue.pathKey()))
-                    .map(DraftStore.Binding::docId).filter(Objects::nonNull).findFirst().orElse(null);
-            boolean temporarilyUnreadable = "PATH_UNREADABLE".equals(issue.code());
             if (!stillActive.contains(issue.pathKey())) {
-                store.bind(temporarilyUnreadable ? previousDoc : null, issue.relativePath(), issue.pathKey(),
-                        issue.code(), generation);
+                String previousDoc = "PATH_UNREADABLE".equals(issue.code())
+                        ? store.previousDocument(previousByPath.get(issue.pathKey())) : null;
+                store.bind(previousDoc, issue.relativePath(), issue.pathKey(), issue.code(), generation);
             }
         }
         for (var previous : previouslyBound) {
             if (stillActive.contains(previous.key()) || explicitlyFlagged.contains(previous.key())) {
                 continue;
             }
-            boolean protectedByFailure = previous.docId() != null && issues.stream().anyMatch(issue ->
+            boolean protectedByFailure = pathIssues.stream().anyMatch(issue ->
                     "PATH_UNREADABLE".equals(issue.code()) && issue.subtree()
                             && (issue.pathKey().isEmpty() || previous.key().startsWith(issue.pathKey() + "/")));
             if (!protectedByFailure) {
                 store.deactivate(previous, generation);
             }
         }
+        store.purgeConfirmedDeletedSources();
     }
 
     private static CaseView refresh(DraftStore store, CaseInfo info, CaseView previous) throws SQLException {
+        return refresh(store, info, previous, false);
+    }
+
+    private static CaseView refresh(DraftStore store, CaseInfo info, CaseView previous, boolean afterScan) throws SQLException {
         var sources = store.sources();
         var overrides = store.overrides();
         var settings = store.settings();
@@ -320,8 +332,14 @@ public final class DraftService {
                 || !projection.claims().equals(store.claims())) {
             store.replaceItems(projection.items(), projection.links(), projection.claims());
         }
+        var pathErrors = store.pathErrors();
+        if (afterScan) {
+            var errorPaths = pathErrors.stream().map(UnavailableSource::relativePath).collect(Collectors.toSet());
+            store.pruneStaleOverrides(projection.retained(), errorPaths, overrides);
+            overrides = store.overrides();
+        }
         return DraftProjection.render(info, projection.items(), sources, projection.links(), projection.claims(),
-                projection.duplicates(), overrides, settings, store.pathErrors());
+                projection.duplicates(), overrides, settings, pathErrors);
     }
 
     private void saveNonAmount(DraftStore store, CaseInfo info, CaseView before, Change change) throws SQLException {
@@ -580,7 +598,7 @@ public final class DraftService {
             throw invalid("请选择核对字段");
         }
         Set<String> extra = switch (info.type() == null ? CaseType.OTHER : info.type()) {
-            case TRAVEL -> Set.of("route", "origin", "destination", "vehicle", "nights", "note");
+            case TRAVEL -> Set.of("route", "origin", "destination", "vehicle", "nights", "people", "note");
             case ENTERTAINMENT -> Set.of("customer", "agenda", "detail", "note");
             case PRIVATE_CAR -> Set.of("route", "origin", "destination", "direction", "rawDistanceKm", "distanceKm", "note");
             case TAXI -> Set.of("route", "people", "note");

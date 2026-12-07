@@ -50,32 +50,13 @@ public final class ExcelWriter {
 
     public void write(ExportSnapshot snapshot, Path target) throws IOException {
         var template = templates.resolve(snapshot.templateHash(), snapshot.type());
-        Layout layout = template.layout();
+        var specs = sheetSpecs(snapshot, template.layout());
         try (var stream = Files.newInputStream(template.file()); var book = new XSSFWorkbook(stream)) {
-            XSSFSheet sheet = TemplateCatalog.verifyTemplate(book, layout);
-            retainSheet(book, sheet);
-            if (snapshot.type() == CaseType.PRIVATE_CAR) {
-                sheet.setColumnWidth(0, Math.max(sheet.getColumnWidth(0), PRIVATE_CAR_DATE_WIDTH));
+            var sheets = specs.stream().map(spec -> TemplateCatalog.verifyTemplate(book, spec.layout())).toList();
+            retainSheets(book, sheets);
+            for (int index = 0; index < sheets.size(); index++) {
+                writeSheet(book, sheets.get(index), specs.get(index), snapshot.reimburser());
             }
-            int extra = Math.max(0, snapshot.rows().size() - layout.capacity());
-            if (sheet.getLastRowNum() + (long) extra >= 1_048_576) {
-                throw new CaseException("LAYOUT_OVERFLOW", "报销行数超过 Excel 上限");
-            }
-            expandRows(sheet, layout, extra);
-            int total = layout.totalRow() + extra;
-            var styles = new CellStyles(book);
-            int heading = layout.firstRow() - 2;
-            measureHeadings(sheet, layout, styles, heading);
-            var widths = textWidths(sheet, layout, layout.firstRow() - 1);
-            for (int row = layout.firstRow(); row < total; row++) {
-                int index = row - layout.firstRow();
-                var values = index < snapshot.rows().size()
-                        ? project(snapshot.type(), snapshot.rows().get(index), layout) : Map.<Integer, Object>of();
-                writeDetail(snapshot.type(), sheet, layout, styles, row, values, widths);
-            }
-            writeTotals(sheet, layout, styles, total);
-            writeReimburser(sheet, layout, styles, extra, snapshot.reimburser());
-            paginate(book, sheet, layout, total, extra);
             book.getCreationHelper().createFormulaEvaluator().evaluateAll();
             book.setForceFormulaRecalculation(false);
             try (var output = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
@@ -84,82 +65,153 @@ public final class ExcelWriter {
         }
     }
 
+    private List<SheetSpec> sheetSpecs(ExportSnapshot snapshot, Layout mainLayout) {
+        var main = new SheetSpec(snapshot.type(), mainLayout, snapshot.rows());
+        if (snapshot.type() != CaseType.TRAVEL || snapshot.taxiRows().isEmpty()) return List.of(main);
+        var taxi = templates.resolve(snapshot.templateHash(), CaseType.TAXI);
+        return List.of(main, new SheetSpec(CaseType.TAXI, taxi.layout(), snapshot.taxiRows()));
+    }
+
+    private void writeSheet(XSSFWorkbook book, XSSFSheet sheet, SheetSpec spec, String reimburser) {
+        var layout = spec.layout();
+        if (spec.type() == CaseType.PRIVATE_CAR) {
+            sheet.setColumnWidth(0, Math.max(sheet.getColumnWidth(0), PRIVATE_CAR_DATE_WIDTH));
+        }
+        int extra = spec.extra();
+        if (sheet.getLastRowNum() + (long) extra >= 1_048_576) {
+            throw new CaseException("LAYOUT_OVERFLOW", "报销行数超过 Excel 上限");
+        }
+        expandRows(sheet, layout, extra);
+        int total = spec.totalRow();
+        var styles = new CellStyles(book);
+        measureHeadings(sheet, layout, styles, layout.firstRow() - 2);
+        var widths = textWidths(sheet, layout, layout.firstRow() - 1);
+        for (int row = layout.firstRow(); row < total; row++) {
+            writeDetail(spec.type(), sheet, layout, styles, row, spec.values(row), widths);
+        }
+        writeTotals(sheet, layout, styles, total);
+        writeReimburser(sheet, layout, styles, extra, reimburser);
+        paginate(book, sheet, layout, total, extra);
+    }
+
     public void evaluateAndVerify(ExportSnapshot snapshot, Path output) throws IOException {
         var source = templates.resolve(snapshot.templateHash(), snapshot.type());
-        var layout = source.layout();
-        int extra = Math.max(0, snapshot.rows().size() - layout.capacity());
+        var specs = sheetSpecs(snapshot, source.layout());
         try (var originalStream = Files.newInputStream(source.file());
              var original = new XSSFWorkbook(originalStream);
              var stream = Files.newInputStream(output);
              var book = new XSSFWorkbook(stream)) {
-            XSSFSheet sourceSheet = TemplateCatalog.verifyTemplate(original, layout);
-            require(book.getNumberOfSheets() == 1 && book.getActiveSheetIndex() == 0
-                    && book.getSheetVisibility(0) == SheetVisibility.VISIBLE
-                    && layout.sheetName().equals(book.getSheetName(0)), "成品工作表不符");
-            XSSFSheet sheet = book.getSheetAt(0);
-            require(sheet.getPrintSetup().getPaperSize() == sourceSheet.getPrintSetup().getPaperSize()
-                    && sheet.getPrintSetup().getLandscape() == layout.landscape(), "成品纸型或方向不符");
-            var printArea = book.getPrintArea(0);
-            require(printArea != null && printArea.endsWith("!$A$1:$" + column(layout.columns() - 1)
-                    + "$" + (layout.printLastRow() + extra)), "成品打印范围不符");
-            require(regions(sheet.getMergedRegions()).equals(regions(expandedMerges(sourceSheet.getMergedRegions(), layout, extra))),
-                    "合并区域与模板不符");
-            if (sourceSheet.getCTWorksheet().isSetAutoFilter()) {
-                int firstHeading = layout.firstRow() - 1;
-                int lastDetail = layout.totalRow() + extra - 1;
-                require(sheet.getCTWorksheet().isSetAutoFilter()
-                        && ("A" + firstHeading + ":" + column(layout.columns() - 1) + lastDetail)
-                        .equals(sheet.getCTWorksheet().getAutoFilter().getRef()), "筛选范围不符");
+            require(book.getNumberOfSheets() == specs.size() && book.getActiveSheetIndex() == 0
+                    && book.getFirstVisibleTab() == 0, "成品工作表不符");
+            for (int index = 0; index < specs.size(); index++) {
+                var spec = specs.get(index);
+                require(book.getSheetVisibility(index) == SheetVisibility.VISIBLE
+                        && spec.layout().sheetName().equals(book.getSheetName(index))
+                        && book.getSheetAt(index).isSelected() == (index == 0), "成品工作表不符");
+                verifySheet(book, index, TemplateCatalog.verifyTemplate(original, spec.layout()), spec,
+                        snapshot.reimburser());
             }
-            verifySignatures(sourceSheet, sheet, layout, extra, snapshot.reimburser());
-            int totalRow = layout.totalRow() + extra;
-            var totals = new HashMap<Integer, BigDecimal>();
-            for (int row = layout.firstRow(); row < totalRow; row++) {
-                int index = row - layout.firstRow();
-                var values = index < snapshot.rows().size()
-                        ? project(snapshot.type(), snapshot.rows().get(index), layout) : Map.<Integer, Object>of();
-                BigDecimal rowTotal = null;
-                for (int col : writeColumns(snapshot.type(), layout)) {
-                    XSSFCell cell = sheet.getRow(row - 1).getCell(col);
-                    if (layout.hasRowTotal() && col == layout.totalColumn()) {
-                        continue;
-                    }
-                    Object expected = values.get(col);
-                    require(matches(cell, expected), "单元格与草稿不符 " + column(col) + row);
-                    if (snapshot.type() == CaseType.TRAVEL && col == 0 && expected instanceof LocalDate) {
-                        require(TRAVEL_DATE_FORMAT.equals(cell.getCellStyle().getDataFormatString()), "差旅日期格式不符 A" + row);
-                    }
-                    if (expected instanceof BigDecimal amount && (layout.moneyColumns().containsKey(col)
-                            || col == layout.quantityTotalColumn())) {
-                        totals.merge(col, amount, BigDecimal::add);
-                        if (layout.moneyColumns().containsKey(col)) {
-                            rowTotal = rowTotal == null ? amount : rowTotal.add(amount);
-                        }
-                    }
-                }
-                if (layout.hasRowTotal()) {
-                    verifyFormula(sheet, row, layout.totalColumn(), rowTotal, rowFormula(layout, row));
-                    if (rowTotal != null) {
-                        totals.merge(layout.totalColumn(), rowTotal, BigDecimal::add);
-                    }
-                }
-            }
-            for (int col : sumColumns(layout)) {
-                verifyFormula(sheet, totalRow, col, totals.get(col), totalFormula(layout, totalRow, col));
+            if (specs.size() > 1) {
+                verifyTaxiTotals(book, specs.getFirst(), specs.getLast());
             }
         }
     }
 
-    private static void retainSheet(XSSFWorkbook book, XSSFSheet sheet) {
+    private static void verifySheet(XSSFWorkbook book, int sheetIndex, XSSFSheet sourceSheet, SheetSpec spec,
+                                    String reimburser) throws IOException {
+        var sheet = book.getSheetAt(sheetIndex);
+        var layout = spec.layout();
+        int extra = spec.extra();
+        require(sheet.getPrintSetup().getPaperSize() == sourceSheet.getPrintSetup().getPaperSize()
+                && sheet.getPrintSetup().getLandscape() == layout.landscape(), "成品纸型或方向不符");
+        var printArea = book.getPrintArea(sheetIndex);
+        require(printArea != null && printArea.endsWith("!$A$1:$" + column(layout.columns() - 1)
+                + "$" + (layout.printLastRow() + extra)), "成品打印范围不符");
+        require(regions(sheet.getMergedRegions()).equals(regions(expandedMerges(sourceSheet.getMergedRegions(), layout, extra))),
+                "合并区域与模板不符");
+        if (sourceSheet.getCTWorksheet().isSetAutoFilter()) {
+            int firstHeading = layout.firstRow() - 1;
+            int lastDetail = spec.totalRow() - 1;
+            require(sheet.getCTWorksheet().isSetAutoFilter()
+                    && ("A" + firstHeading + ":" + column(layout.columns() - 1) + lastDetail)
+                    .equals(sheet.getCTWorksheet().getAutoFilter().getRef()), "筛选范围不符");
+        }
+        verifySignatures(sourceSheet, sheet, layout, extra, reimburser);
+        verifyAmounts(sheet, spec);
+    }
+
+    private static void verifyAmounts(XSSFSheet sheet, SheetSpec spec) throws IOException {
+        var layout = spec.layout();
+        int totalRow = spec.totalRow();
+        var totals = new HashMap<Integer, BigDecimal>();
+        for (int row = layout.firstRow(); row < totalRow; row++) {
+            var values = spec.values(row);
+            require(sheet.getRow(row - 1) != null, "成品缺少第 " + row + " 行");
+            BigDecimal rowTotal = null;
+            for (int col : writeColumns(spec.type(), layout)) {
+                if (layout.hasRowTotal() && col == layout.totalColumn()) continue;
+                XSSFCell cell = sheet.getRow(row - 1).getCell(col);
+                Object expected = values.get(col);
+                require(matches(cell, expected), "单元格与草稿不符 " + column(col) + row);
+                if (spec.type() == CaseType.TRAVEL && col == 0 && expected instanceof LocalDate) {
+                    require(TRAVEL_DATE_FORMAT.equals(cell.getCellStyle().getDataFormatString()), "差旅日期格式不符 A" + row);
+                }
+                if (expected instanceof BigDecimal amount && (layout.moneyColumns().containsKey(col)
+                        || col == layout.quantityTotalColumn())) {
+                    totals.merge(col, amount, BigDecimal::add);
+                    if (layout.moneyColumns().containsKey(col)) {
+                        rowTotal = rowTotal == null ? amount : rowTotal.add(amount);
+                    }
+                }
+            }
+            if (layout.hasRowTotal()) {
+                verifyFormula(sheet, row, layout.totalColumn(), rowTotal, rowFormula(layout, row));
+                if (rowTotal != null) totals.merge(layout.totalColumn(), rowTotal, BigDecimal::add);
+            }
+        }
+        for (int col : sumColumns(layout)) {
+            verifyFormula(sheet, totalRow, col, totals.get(col), totalFormula(layout, totalRow, col));
+        }
+    }
+
+    private static void verifyTaxiTotals(XSSFWorkbook book, SheetSpec main, SheetSpec taxi) throws IOException {
+        var mainTotal = book.getSheetAt(0).getRow(main.totalRow() - 1).getCell(6);
+        var taxiTotal = book.getSheetAt(1).getRow(taxi.totalRow() - 1).getCell(taxi.layout().totalColumn());
+        require(mainTotal.getCachedFormulaResultType() == taxiTotal.getCachedFormulaResultType(),
+                "差旅主表与的士附表合计状态不符");
+        if (mainTotal.getCachedFormulaResultType() == CellType.NUMERIC) {
+            // Excel formula caches are floating point. Compare the payable amounts at cent precision.
+            var mainAmount = BigDecimal.valueOf(mainTotal.getNumericCellValue()).setScale(2, RoundingMode.HALF_UP);
+            var taxiAmount = BigDecimal.valueOf(taxiTotal.getNumericCellValue()).setScale(2, RoundingMode.HALF_UP);
+            require(mainAmount.equals(taxiAmount), "差旅主表与的士附表合计金额不符");
+        }
+    }
+
+    private static void retainSheets(XSSFWorkbook book, List<XSSFSheet> sheets) {
         for (int index = book.getNumberOfSheets() - 1; index >= 0; index--) {
-            if (book.getSheetAt(index) != sheet) {
+            if (!sheets.contains(book.getSheetAt(index))) {
                 book.removeSheetAt(index);
             }
         }
-        book.setSheetVisibility(0, SheetVisibility.VISIBLE);
+        for (int index = 0; index < sheets.size(); index++) {
+            var sheet = sheets.get(index);
+            if (book.getSheetIndex(sheet) != index) book.setSheetOrder(sheet.getSheetName(), index);
+            book.setSheetVisibility(index, SheetVisibility.VISIBLE);
+            sheet.setSelected(index == 0);
+        }
         book.setActiveSheet(0);
         book.setSelectedTab(0);
         book.setFirstVisibleTab(0);
+    }
+
+    private record SheetSpec(CaseType type, Layout layout, List<ExpenseRow> rows) {
+        int extra() { return Math.max(0, rows.size() - layout.capacity()); }
+        int totalRow() { return layout.totalRow() + extra(); }
+
+        Map<Integer, Object> values(int row) {
+            int index = row - layout.firstRow();
+            return index < rows.size() ? project(type, rows.get(index), layout) : Map.of();
+        }
     }
 
     void expandRows(XSSFSheet sheet, Layout layout, int extra) {
@@ -293,7 +345,7 @@ public final class ExcelWriter {
             Object value = values.get(col);
             if (layout.hasRowTotal() && col == layout.totalColumn()) {
                 cell.setCellStyle(styles.forCell(cell, AMOUNT_FORMAT, false));
-                cell.setCellFormula(rowFormula(layout, rowNumber));
+                replaceFormula(cell, rowFormula(layout, rowNumber));
             } else if (value instanceof String text) {
                 if (text.length() > 32_767) {
                     throw overflow(sheet, rowNumber, col);
@@ -431,8 +483,14 @@ public final class ExcelWriter {
             if (col != layout.quantityTotalColumn()) {
                 cell.setCellStyle(styles.forCell(cell, AMOUNT_FORMAT, false));
             }
-            cell.setCellFormula(totalFormula(layout, rowNumber, col));
+            replaceFormula(cell, totalFormula(layout, rowNumber, col));
         }
+    }
+
+    private static void replaceFormula(XSSFCell cell, String formula) {
+        // Clear the template's shared formula before writing the formula for the final row position.
+        if (cell.getCellType() == CellType.FORMULA) cell.removeFormula();
+        cell.setCellFormula(formula);
     }
 
     private static void writeReimburser(XSSFSheet sheet, Layout layout, CellStyles styles, int extra, String name) {
@@ -543,7 +601,7 @@ public final class ExcelWriter {
 
     private static void paginate(XSSFWorkbook book, XSSFSheet sheet, Layout layout, int total, int extra) {
         int printLastRow = layout.printLastRow() + extra;
-        book.setPrintArea(0, 0, layout.columns() - 1, 0, printLastRow - 1);
+        book.setPrintArea(book.getSheetIndex(sheet), 0, layout.columns() - 1, 0, printLastRow - 1);
         if (sheet.getCTWorksheet().isSetAutoFilter()) {
             sheet.setAutoFilter(new CellRangeAddress(layout.firstRow() - 2, total - 2, 0, layout.columns() - 1));
         }

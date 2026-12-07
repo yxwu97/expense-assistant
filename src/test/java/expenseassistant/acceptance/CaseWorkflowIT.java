@@ -9,14 +9,18 @@ import expenseassistant.intake.PathPolicy;
 import expenseassistant.intake.ScanService;
 import expenseassistant.intake.TypeInference.CaseType;
 import expenseassistant.matching.ExpenseAmounts.Component;
+import expenseassistant.matching.ExpenseMatcher.Item;
+import expenseassistant.matching.ExpenseMatcher.Role;
 import expenseassistant.output.ExportService;
 import expenseassistant.output.ExportSnapshot;
 import expenseassistant.output.TemplateArchive;
 import expenseassistant.output.TemplateCatalog;
 import expenseassistant.output.WordWriter;
 import expenseassistant.platform.AppPaths;
+import expenseassistant.recognition.AttachmentImages.CropMode;
 import expenseassistant.recognition.OcrWorkspace;
 import expenseassistant.recognition.PageParser;
+import expenseassistant.recognition.PageResult;
 import expenseassistant.recognition.RecognitionService;
 import expenseassistant.recognition.TesseractRunner;
 import expenseassistant.store.Database;
@@ -28,6 +32,7 @@ import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,8 +53,10 @@ import java.util.function.Consumer;
 
 import static expenseassistant.output.ExportService.FileKind.DOCX;
 import static expenseassistant.output.ExportService.FileKind.XLSX;
+import static expenseassistant.output.ExportService.State.FAILED;
 import static expenseassistant.output.ExportService.State.SUCCEEDED;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class CaseWorkflowIT {
     @TempDir Path temporary;
@@ -62,72 +69,119 @@ class CaseWorkflowIT {
         Path output = evidence == null ? temporary.resolve("成品") : Path.of(evidence).toAbsolutePath().normalize();
         SampleCorpus.checkOutsideSource(SampleCorpus.defaultSource(), output);
         var app = new AppPaths(temporary, temporary.resolve("data"), temporary.resolve("cache"), output);
-        String id;
-        String exportId;
-        long revision;
+        ExportService.Record original;
         try (var ignored = InstanceLock.acquire(app.dataDirectory())) {
             var services = services(app);
             var info = services.cases.openCase(batch, batch.resolve("杭州出差-2026.11.03"));
-            id = info.id();
             var view = scan(services, info);
-            revision = view.info().revision();
-            assertEquals(15_879L, view.confirmedTotal());
-            assertEquals(2, view.items().size());
-            assertEquals(8, view.attachments().size());
-            assertEquals(5, view.attachments().subList(0, 5).stream()
-                    .filter(page -> page.relativePath().startsWith("通行费电子发票/")).count());
-            assertTrue(view.attachments().get(5).relativePath().contains("汇总单"));
-            assertTrue(view.attachments().get(6).relativePath().contains("汇总单"));
-            assertTrue(view.attachments().get(7).relativePath().contains("停车"));
-            var record = services.export.generate(id, revision, output, "a03-original");
-            exportId = record.exportId();
-            assertEquals(SUCCEEDED, record.state(), record.message());
-            assertEquals(2, record.files().size());
-            try (var names = Files.list(record.finalDirectory())) {
+            assertOriginalTollDraft(view);
+            original = services.export.generate(info.id(), view.info().revision(), output, "a03-original");
+            assertEquals(SUCCEEDED, original.state(), original.message());
+            assertEquals(2, original.files().size());
+            try (var names = Files.list(original.finalDirectory())) {
                 assertEquals(2, names.count());
             }
-            assertEquals(exportId, services.export.generate(id, revision, output, "a03-original").exportId());
-            verifyOriginalPair(services, view, exportId);
-
-            var missing = view.attachments().getFirst();
-            Files.delete(info.folder().resolve(missing.relativePath()));
-            var updated = scan(services, view.info());
-            assertEquals(revision + 1, updated.info().revision());
-            assertEquals(3_000L, updated.confirmedTotal());
-            assertEquals(exportId, updated.info().currentExportId());
-            assertEquals("SOURCE_CHANGED", assertThrows(CaseException.class, () -> services.export.generate(
-                    id, updated.info().revision(), temporary.resolve("缺票对照成品"), "a03-one-missing")).code());
-            assertEquals(1, services.export.history(id).size());
-            var excluded = services.drafts.apply(id, updated.info().revision(), List.of(
-                    new DraftService.SetAttachment(missing.docId(), 1, 1, missing.caption(), missing.layout(), null,
-                            "样本副本缺票，核对后排除")));
-            assertEquals(revision + 2, excluded.info().revision());
-            assertEquals(3_000L, excluded.confirmedTotal());
-            var reduced = services.export.generate(id, excluded.info().revision(),
-                    temporary.resolve("缺票对照成品"), "a03-one-missing");
-            assertEquals(SUCCEEDED, reduced.state(), reduced.message());
-            try (var file = Files.newInputStream(services.export.verifiedFile(reduced.exportId(), XLSX));
-                 var workbook = new XSSFWorkbook(file)) {
-                assertEquals(3_000L, cents(workbook.getSheetAt(0).getRow(10).getCell(10).getNumericCellValue()));
-            }
-            assertEquals(2, services.export.history(id).size());
-            assertEquals(reduced.exportId(), services.drafts.load(id).info().currentExportId());
+            assertOriginalRequestReplays(services, original);
+            verifyTollExportAfterSourceRemoval(services, view, original);
         }
         try (var ignored = InstanceLock.acquire(app.dataDirectory())) {
             var reopened = services(app);
             reopened.export.recover();
-            assertEquals(revision + 2, reopened.drafts.load(id).info().revision());
-            var original = reopened.export.query(exportId);
-            assertEquals(SUCCEEDED, original.state());
-            assertEquals(revision, original.revision());
-            for (var published : original.files()) {
-                assertEquals(published.sha256(), TemplateArchive.sha256(
-                        reopened.export.verifiedFile(exportId, published.kind())));
-            }
+            assertEquals(original.revision() + 1, reopened.drafts.load(original.caseId()).info().revision());
+            assertOriginalRequestReplays(reopened, original);
             if (evidence != null) {
-                System.out.printf("A03 evidence revision=%d XLSX=%s DOCX=%s%n", revision,
+                System.out.printf("A03 evidence revision=%d XLSX=%s DOCX=%s%n", original.revision(),
                         original.file(XLSX).path(), original.file(DOCX).path());
             }
+        }
+    }
+
+    private static void assertOriginalTollDraft(CaseView view) {
+        assertEquals(15_879L, view.confirmedTotal());
+        assertEquals(2, view.items().size());
+        assertEquals(8, view.attachments().size());
+        assertEquals(5, view.attachments().subList(0, 5).stream()
+                .filter(page -> page.relativePath().startsWith("通行费电子发票/")).count());
+        assertTrue(view.attachments().get(5).relativePath().contains("汇总单"));
+        assertTrue(view.attachments().get(6).relativePath().contains("汇总单"));
+        assertTrue(view.attachments().get(7).relativePath().contains("停车"));
+    }
+
+    private static void verifyTollExportAfterSourceRemoval(Services services, CaseView view,
+                                                          ExportService.Record original) throws IOException {
+        String id = original.caseId();
+        long revision = original.revision();
+        Path output = original.outputRoot();
+        Files.delete(view.info().folder().resolve(view.attachments().getFirst().relativePath()));
+        var failed = services.export.generate(id, revision, output, "a03-missing-before-rescan");
+        assertEquals(FAILED, failed.state());
+        assertEquals("SOURCE_CHANGED", failed.errorCode());
+        assertEquals(failed, services.export.query(failed.exportId()));
+        assertEquals(original.exportId(), services.cases.load(id).currentExportId());
+        verifyOriginalPair(services, view, original.exportId());
+        assertEquals(2, services.export.history(id).size());
+
+        var updated = scan(services, view.info());
+        assertEquals(revision + 1, updated.info().revision());
+        assertTrue(updated.unavailable().isEmpty());
+        assertTrue(updated.items().stream().anyMatch(item -> item.reviewReasons().contains("TOLL_RECONCILIATION_REQUIRED")));
+        assertEquals(3_000L, updated.confirmedTotal());
+        assertEquals(original.exportId(), updated.info().currentExportId());
+        var reduced = services.export.generate(id, updated.info().revision(), output, "a03-after-rescan");
+        assertEquals(SUCCEEDED, reduced.state(), reduced.message());
+        try (var file = Files.newInputStream(services.export.verifiedFile(reduced.exportId(), XLSX));
+             var workbook = new XSSFWorkbook(file)) {
+            assertMoney(workbook.getSheetAt(0).getRow(10), Map.of(10, 3_000L));
+        }
+        new WordWriter().verify(ExportSnapshot.fromDraft(updated), services.export.verifiedFile(reduced.exportId(), DOCX));
+        assertEquals(3, services.export.history(id).size());
+        assertEquals(reduced.exportId(), services.drafts.load(id).info().currentExportId());
+    }
+
+    private static void assertOriginalRequestReplays(Services services, ExportService.Record original) throws IOException {
+        var replay = services.export.generate(original.caseId(), original.revision(), original.outputRoot(), original.requestId());
+        assertEquals(original, replay);
+        for (var file : original.files()) {
+            assertEquals(file.sha256(), TemplateArchive.sha256(services.export.verifiedFile(replay.exportId(), file.kind())));
+        }
+    }
+
+    @Test
+    void removingEditedRideFilesChangesTheNextExportToHotelOnly() throws Exception {
+        Path batch = temporary.resolve("样本批次");
+        SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
+        Path folder = SampleCorpus.copyOriginalHangzhouCase(batch);
+        var app = new AppPaths(temporary, temporary.resolve("data"), temporary.resolve("cache"), temporary.resolve("成品"));
+        try (var ignored = InstanceLock.acquire(app.dataDirectory())) {
+            var services = services(app);
+            var scanned = scan(services, services.cases.openCase(folder));
+            var ride = scanned.items().stream().filter(item -> "RIDE".equals(item.subtype())).findFirst().orElseThrow();
+            String id = scanned.info().id();
+            var edited = services.drafts.apply(id, scanned.info().revision(), List.of(
+                    new DraftService.SetField(ride.id(), "startDate", "2026-10-21"),
+                    new DraftService.SetField(ride.id(), "endDate", "2026-10-21"),
+                    new DraftService.SetField(ride.id(), "people", "2")));
+            var savedRide = edited.items().stream().filter(item -> item.id().equals(ride.id())).findFirst().orElseThrow();
+            assertEquals(LocalDate.of(2026, 10, 21), savedRide.startDate());
+            var original = verifySamplePair(services, app, edited, "a01-original", 38_275L, 3,
+                    book -> assertEquals(2.0, taxiAnnex(book).getRow(3).getCell(3).getNumericCellValue()));
+
+            Files.delete(folder.resolve("滴滴电子发票-杭州-01.pdf"));
+            Files.delete(folder.resolve("行程报销单-杭州-01.pdf"));
+            Files.copy(batch.resolve("杭州出差-2026.10.21/付款凭证02.jpg"), folder.resolve("付款凭证02.jpg"));
+            var updated = scan(services, edited.info());
+            assertEquals(edited.info().revision() + 1, updated.info().revision());
+            assertEquals(List.of("HOTEL"), updated.items().stream().map(Item::subtype).toList());
+            assertTrue(updated.unavailable().isEmpty());
+            assertEquals(0, updated.unassignedCount());
+            assertVoucherFollowsInvoice(updated, "付款凭证02.jpg", "住宿票-365元.pdf");
+            verifySamplePair(services, app, updated, "a01-after-rescan", 36_465L, 2, book -> {
+                assertEquals(1, book.getNumberOfSheets());
+                assertEquals("1、差旅费明细表-空白", book.getSheetName(0));
+                assertMoney(book.getSheetAt(0).getRow(10), Map.of(5, 36_465L, 10, 36_465L));
+            });
+            assertOriginalRequestReplays(services, original);
+            assertEquals(2, services.export.history(id).size());
         }
     }
 
@@ -168,7 +222,7 @@ class CaseWorkflowIT {
 
     @Test
     void realAppleReceiptsUseLocalOcrAndConvertBothOriginalAmounts() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("expenseassistant.ocrRoot") != null,
+        assumeTrue(System.getProperty("expenseassistant.ocrRoot") != null,
                 "需使用经校验的本机 OCR 组件");
         Path batch = temporary.resolve("样本批次");
         SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
@@ -226,49 +280,190 @@ class CaseWorkflowIT {
         SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
         var app = new AppPaths(temporary, temporary.resolve("data"), temporary.resolve("cache"), temporary.resolve("成品"));
         try (var ignored = InstanceLock.acquire(app.dataDirectory())) {
-            var services = services(app);
-            assertEquals(5, new PathPolicy(Database.open(app.databaseFile())).listCases(batch).size());
-            var shenzhen = scan(services, services.cases.openCase(batch.resolve("深圳出差-2026.11.12~13")));
-            var hotel = shenzhen.items().stream().filter(item -> "HOTEL".equals(item.subtype())).findFirst().orElseThrow();
-            assertNull(hotel.fields().get("nights"));
-            assertTrue(hotel.reviewReasons().contains("HOTEL_NIGHTS_NEEDS_REVIEW"));
-            verifySamplePair(services, app, shenzhen, "shenzhen-initial", 247_230, 5,
-                    sheet -> verifyShenzhen(sheet, false));
-            var confirmed = services.drafts.apply(shenzhen.info().id(), shenzhen.info().revision(),
-                    List.of(new DraftService.SetField(hotel.id(), "nights", "1")));
-            assertEquals(shenzhen.info().revision() + 1, confirmed.info().revision());
-            verifySamplePair(services, app, confirmed, "shenzhen-confirmed", 247_230, 5,
-                    sheet -> verifyShenzhen(sheet, true));
-
-            var hangzhou = scan(services, services.cases.openCase(batch.resolve("杭州出差-2026.10.21")));
-            var stay = hangzhou.items().stream().filter(item -> "HOTEL".equals(item.subtype())).findFirst().orElseThrow();
-            assertEquals("1", stay.fields().get("nights"));
-            var rideAlong = services.drafts.apply(hangzhou.info().id(), hangzhou.info().revision(), List.of(
-                    new DraftService.SetField(stay.id(), "startDate", "2026-09-29"),
-                    new DraftService.SetField(stay.id(), "route", "宁波-杭州"),
-                    new DraftService.SetField(stay.id(), "vehicle", "随车")));
-            verifySamplePair(services, app, rideAlong, "hangzhou-ride-along", 38_275, 3, CaseWorkflowIT::verifyHangzhou);
-            var taxi = scan(services, services.cases.openCase(batch.resolve("交通费")));
-            verifySamplePair(services, app, taxi, "corpus", 13_100, 2,
-                    sheet -> assertMoney(sheet.getRow(11), Map.of(5, 13_100L)));
+            var services = servicesWithoutOcr(app);
+            assertEquals(7, new PathPolicy(services.database).listCases(batch).size());
+            verifyShenzhenWithoutOcr(services, app, batch);
+            verifyHangzhouVoucher(services, app, batch);
+            verifyOriginalHangzhouCombination(services, app, batch);
+            var pending = scanFolder(services, batch, "深圳出差-2026.12.02~04");
+            assertTrue(pending.items().isEmpty());
+            assertEquals(1, pending.unassignedCount());
+            assertEquals(Role.PENDING, pending.attachments().getFirst().role());
+            verifySamplePair(services, app, pending, "no-ocr-no-stay", null, 1, CaseWorkflowIT::assertBlankTravelTotal);
+            var taxi = scanFolder(services, batch, "交通费");
+            verifySamplePair(services, app, taxi, "corpus", 13_100L, 2,
+                    book -> {
+                        assertEquals(1, book.getNumberOfSheets());
+                        var sheet = book.getSheetAt(0);
+                        assertMoney(sheet.getRow(3), Map.of(5, 13_100L));
+                        assertMoney(sheet.getRow(11), Map.of(5, 13_100L));
+                        for (int index = 4; index < 11; index++) assertBlank(sheet.getRow(index), 5);
+                    });
         }
     }
 
-    private static void verifySamplePair(Services services, AppPaths app, CaseView view, String request,
-                                         long amount, int pages, Consumer<XSSFSheet> verifySheet) throws IOException {
-        assertEquals(amount, view.confirmedTotal(), view.info().folder().toString());
+    @Test
+    void realPaymentVoucherScreenshotsLinkAndExportWithoutChargingTheirAmounts() throws Exception {
+        assumeTrue(System.getProperty("expenseassistant.ocrRoot") != null);
+        Path batch = temporary.resolve("样本批次");
+        SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
+        var app = new AppPaths(temporary, temporary.resolve("data"), temporary.resolve("cache"), temporary.resolve("成品"));
+        try (var ignored = InstanceLock.acquire(app.dataDirectory())) {
+            var services = services(app);
+            var shenzhen = scanFolder(services, batch, "深圳出差-2026.11.12~13");
+            assertVoucherFace(shenzhen, "付款凭证01.jpg", 50_000L);
+            var hotel = hotel(shenzhen);
+            assertEquals("1", hotel.fields().get("nights"));
+            assertEquals(LocalDate.of(2026, 11, 12), hotel.startDate());
+            assertEquals(LocalDate.of(2026, 11, 13), hotel.endDate());
+            assertFalse(hotel.reviewReasons().contains("HOTEL_NIGHTS_NEEDS_REVIEW"));
+            assertVoucherFollowsInvoice(shenzhen, "付款凭证01.jpg", "代订房费");
+            verifySamplePair(services, app, shenzhen, "ocr-shenzhen", 247_230L, 6,
+                    book -> verifyShenzhenWorkbook(book, shenzhen, true));
+
+            var hangzhou = verifyHangzhouVoucher(services, app, batch);
+            assertVoucherFace(hangzhou, "付款凭证02.jpg", 36_500L);
+            var pending = scanFolder(services, batch, "深圳出差-2026.12.02~04");
+            assertVoucherFace(pending, "付款凭证03.jpg", 75_860L);
+            assertEquals(1, pending.items().size());
+            assertEquals(0, pending.unassignedCount());
+            assertTrue(pending.claims().isEmpty());
+            var stay = hotel(pending);
+            assertEquals("758.60", stay.amounts().get(Component.HOTEL).faceValue());
+            assertNull(stay.amounts().get(Component.HOTEL).confirmedMinor());
+            assertNull(stay.startDate());
+            assertNull(stay.endDate());
+            assertEquals(Role.SUPPORT, pending.attachments().getFirst().role());
+            verifySamplePair(services, app, pending, "ocr-pending-stay", null, 1, CaseWorkflowIT::assertBlankTravelTotal);
+        }
+    }
+
+    private static void verifyShenzhenWithoutOcr(Services services, AppPaths app, Path batch) throws IOException {
+        var shenzhen = scanFolder(services, batch, "深圳出差-2026.11.12~13");
+        var hotel = hotel(shenzhen);
+        assertNull(hotel.fields().get("nights"));
+        assertTrue(hotel.reviewReasons().contains("HOTEL_NIGHTS_NEEDS_REVIEW"));
+        assertVoucherFollowsInvoice(shenzhen, "付款凭证01.jpg", "代订房费");
+        verifySamplePair(services, app, shenzhen, "shenzhen-initial", 247_230L, 6,
+                book -> verifyShenzhenWorkbook(book, shenzhen, false));
+        var confirmed = services.drafts.apply(shenzhen.info().id(), shenzhen.info().revision(),
+                List.of(new DraftService.SetField(hotel.id(), "nights", "1")));
+        assertEquals(shenzhen.info().revision() + 1, confirmed.info().revision());
+        verifySamplePair(services, app, confirmed, "shenzhen-confirmed", 247_230L, 6,
+                book -> verifyShenzhenWorkbook(book, confirmed, true));
+    }
+
+    private static CaseView verifyHangzhouVoucher(Services services, AppPaths app, Path batch) throws IOException {
+        var hangzhou = scanFolder(services, batch, "杭州出差-2026.10.21");
+        assertEquals(1, hangzhou.items().size());
+        assertEquals(0, hangzhou.unassignedCount());
+        assertEquals(36_465L, hotel(hangzhou).amounts().get(Component.HOTEL).confirmedMinor());
+        assertVoucherFollowsInvoice(hangzhou, "付款凭证02.jpg", "住宿票-365元.pdf");
+        verifySamplePair(services, app, hangzhou, "hangzhou-voucher", 36_465L, 2, book -> {
+            assertEquals(1, book.getNumberOfSheets());
+            assertMoney(book.getSheetAt(0).getRow(10), Map.of(5, 36_465L, 10, 36_465L));
+        });
+        return hangzhou;
+    }
+
+    private static void verifyOriginalHangzhouCombination(Services services, AppPaths app, Path batch) throws IOException {
+        var hangzhou = scan(services, services.cases.openCase(SampleCorpus.copyOriginalHangzhouCase(batch)));
+        var stay = hotel(hangzhou);
+        assertEquals("1", stay.fields().get("nights"));
+        var rideAlong = services.drafts.apply(hangzhou.info().id(), hangzhou.info().revision(), List.of(
+                new DraftService.SetField(stay.id(), "startDate", "2026-09-29"),
+                new DraftService.SetField(stay.id(), "route", "宁波-杭州"),
+                new DraftService.SetField(stay.id(), "vehicle", "随车")));
+        verifySamplePair(services, app, rideAlong, "hangzhou-ride-along", 38_275L, 3, book -> {
+            verifyHangzhou(book.getSheetAt(0));
+            assertMoney(taxiAnnex(book).getRow(11), Map.of(5, 1_810L));
+        });
+    }
+
+    private static void verifyShenzhenWorkbook(XSSFWorkbook book, CaseView view, boolean nightsConfirmed) {
+        verifyShenzhen(book.getSheetAt(0), nightsConfirmed);
+        var annex = taxiAnnex(book);
+        var segments = view.sources().stream().flatMap(source -> source.pages().stream())
+                .filter(page -> page.kind() == PageResult.Kind.TRIP_STATEMENT)
+                .flatMap(page -> page.segments().stream()).toList();
+        assertEquals(2, segments.size());
+        assertAnnexSegment(annex.getRow(3), LocalDate.of(2026, 11, 12), segments.getFirst(), 3_430L);
+        assertAnnexSegment(annex.getRow(4), LocalDate.of(2026, 11, 13), segments.getLast(), 3_700L);
+        assertEquals(CellType.NUMERIC, annex.getRow(11).getCell(5).getCachedFormulaResultType());
+        assertMoney(annex.getRow(11), Map.of(5, 7_130L));
+    }
+
+    private static XSSFSheet taxiAnnex(XSSFWorkbook book) {
+        assertEquals(2, book.getNumberOfSheets());
+        assertEquals("1、差旅费明细表-空白", book.getSheetName(0));
+        assertEquals("4、的士费用明细表", book.getSheetName(1));
+        assertEquals(0, book.getActiveSheetIndex());
+        assertFalse(book.getSheetAt(1).isSelected());
+        return book.getSheetAt(1);
+    }
+
+    private static void assertAnnexSegment(Row row, LocalDate date, PageResult.TripSegment segment, long minor) {
+        assertEquals(date, row.getCell(0).getLocalDateTimeCellValue().toLocalDate());
+        assertTrue((segment.origin() + " → " + segment.destination()).equals(row.getCell(2).getStringCellValue()),
+                "附表行程完整对应识别起终点");
+        assertMoney(row, Map.of(5, minor));
+    }
+
+    private static void assertBlankTravelTotal(XSSFWorkbook book) {
+        assertEquals(1, book.getNumberOfSheets());
+        var sheet = book.getSheetAt(0);
+        for (int index = 2; index < 10; index++) assertBlank(sheet.getRow(index), 5, 6);
+        assertEquals("", sheet.getRow(10).getCell(10).getStringCellValue());
+    }
+
+    private static CaseView scanFolder(Services services, Path batch, String name) {
+        return scan(services, services.cases.openCase(batch.resolve(name)));
+    }
+
+    private static Item hotel(CaseView view) {
+        return view.items().stream().filter(item -> "HOTEL".equals(item.subtype())).findFirst().orElseThrow();
+    }
+
+    private static void assertVoucherFace(CaseView view, String file, long minor) {
+        var page = view.sources().stream().filter(source -> file.equals(source.relativePath())).findFirst()
+                .orElseThrow().pages().getFirst();
+        assertEquals(PageResult.Kind.PAYMENT_VOUCHER, page.kind());
+        assertEquals(minor, page.faceMinor());
+    }
+
+    private static void assertVoucherFollowsInvoice(CaseView view, String file, String invoiceLabel) {
+        var pages = view.attachments();
+        var voucher = pages.stream().filter(page -> file.equals(page.relativePath())).findFirst().orElseThrow();
+        int index = pages.indexOf(voucher);
+        assertTrue(index > 0 && pages.get(index - 1).relativePath().contains(invoiceLabel));
+        var invoice = pages.get(index - 1);
+        assertEquals(Role.SUPPORT, voucher.role());
+        assertEquals(CropMode.NONE, voucher.cropMode());
+        assertEquals(invoice.itemIds(), voucher.itemIds());
+        assertEquals(invoice.caption(), voucher.caption());
+    }
+
+    private static ExportService.Record verifySamplePair(Services services, AppPaths app, CaseView view, String request,
+                                                         Long amount, int pages, Consumer<XSSFWorkbook> verifyBook)
+            throws IOException {
+        assertEquals(amount, view.confirmedTotal(), view.info().folder().getFileName().toString());
         var result = services.export.generate(view.info().id(), view.info().revision(), app.defaultOutputRoot(), request);
         assertEquals(SUCCEEDED, result.state(), result.message());
         assertEquals(view.info().revision(), result.revision());
         try (var input = Files.newInputStream(services.export.verifiedFile(result.exportId(), XLSX));
              var workbook = new XSSFWorkbook(input)) {
-            verifySheet.accept(workbook.getSheetAt(0));
+            verifyBook.accept(workbook);
         }
         var snapshot = ExportSnapshot.fromDraft(view);
         assertEquals(pages, snapshot.pages().size());
         assertEquals(pages, snapshot.pages().stream().map(ExportSnapshot.AttachmentPage::relativePath).distinct().count());
         assertTrue(snapshot.pages().stream().allMatch(page -> page.sourcePage() == 1));
-        new WordWriter().verify(snapshot, services.export.verifiedFile(result.exportId(), DOCX));
+        Path docx = services.export.verifiedFile(result.exportId(), DOCX);
+        new WordWriter().verify(snapshot, docx);
+        try (var input = Files.newInputStream(docx); var document = new XWPFDocument(input)) {
+            assertEquals((pages + 1) / 2, document.getTables().size());
+        }
+        return result;
     }
 
     @Test

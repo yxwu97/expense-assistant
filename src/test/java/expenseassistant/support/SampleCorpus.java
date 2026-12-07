@@ -81,7 +81,7 @@ public final class SampleCorpus {
         });
         var entries = new ArrayList<Entry>();
         for (Entry expected : manifest) {
-            Path file = actual.remove(expected.relativePathSha256());
+            Path file = actual.get(expected.relativePathSha256());
             if (file == null || !TemplateArchive.sha256(file).equals(expected.sha256())) {
                 throw new IOException("样本缺失或摘要不一致 " + expected.id());
             }
@@ -91,10 +91,20 @@ public final class SampleCorpus {
             }
             entries.add(expected.resolve(relativePath));
         }
-        if (!actual.isEmpty()) {
-            throw new IOException("样本目录多出 " + actual.size() + " 份受支持材料");
-        }
         return List.copyOf(entries);
+    }
+
+    public static Path copyOriginalHangzhouCase(Path batch) throws IOException {
+        Path folder = batch.resolve("杭州出差-2026-10-21");
+        checkOutsideSource(defaultSource(), folder);
+        Files.createDirectory(folder);
+        for (Entry entry : verify(batch)) {
+            if (Set.of("P03", "P04", "P05").contains(entry.id())) {
+                Path file = batch.resolve(entry.relativePath());
+                Files.copy(file, folder.resolve(file.getFileName()));
+            }
+        }
+        return folder;
     }
 
     public static List<Entry> verifyAndCopy(Path originalBatch, Path destination) throws IOException {

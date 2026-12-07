@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>报销助手 · 原型设计</title>
+</head>
+<body style="margin:0;padding:clamp(0px, 4vw, 40px);background:light-dark(#e9edf4,#10151d);color-scheme:light dark">
+<main id="expense-workbench" aria-label="报销助手交互原型">
+  <header class="app-header">
+    <div class="app-name"><span class="app-mark" aria-hidden="true">¥</span><h1>报销助手</h1></div>
+    <span class="subtle">交互原型</span>
+  </header>
+
+  <section class="import-area" aria-label="导入资料">
+    <div class="folder-info">
+      <span class="subtle">报销目录</span>
+      <div class="folder-path" id="expense-path"></div>
+      <button type="button" class="link" id="expense-choose">选择目录</button>
+    </div>
+    <label class="type-info" for="expense-type">报销类型
+      <select id="expense-type">
+        <option>差旅费</option><option>业务招待费</option><option>私车公用</option><option>的士费用</option><option>其他费用</option>
+      </select>
+    </label>
+  </section>
+
+  <div class="review" id="expense-review">
+    <section class="expenses" aria-labelledby="expense-list-title">
+      <div class="section-heading"><h2 id="expense-list-title">费用明细</h2><span class="subtle" id="expense-count" role="status"></span></div>
+      <table class="expense-table">
+        <thead><tr><th scope="col">费用</th><th scope="col" class="amount">报销金额（元）</th><th scope="col">状态</th></tr></thead>
+        <tbody id="expense-rows"></tbody>
+      </table>
+      <div class="total" aria-live="polite">
+        <div><span>确认合计</span> <strong id="expense-total"></strong></div>
+        <span class="subtle" id="expense-pending"></span>
+      </div>
+      <div class="fee-actions"><button type="button" class="link" id="expense-edit">编辑所选费用</button></div>
+    </section>
+
+    <section class="evidence" aria-labelledby="expense-evidence-title">
+      <div class="section-heading"><h2 id="expense-evidence-title">关联凭证</h2><span class="subtle" id="expense-evidence-count"></span></div>
+      <label class="field evidence-field" for="expense-document"><span class="visually-hidden">查看关联凭证</span><select id="expense-document"></select></label>
+      <div class="source-preview" id="expense-source" aria-live="polite"></div>
+      <button type="button" class="link" id="expense-open-source">用 WPS 打开原件 ↗</button>
+    </section>
+  </div>
+
+  <details class="print-order" id="expense-order">
+    <summary>打印附件顺序 <span class="subtle" id="expense-order-count"></span></summary>
+    <ol id="expense-order-list"></ol>
+  </details>
+
+  <section class="outputs" aria-labelledby="expense-output-title">
+    <div class="section-heading">
+      <div class="output-heading"><h2 id="expense-output-title">生成文件</h2><span class="subtle" id="expense-export-status" role="status"></span></div>
+      <button type="button" class="primary" id="expense-generate">生成清单和附件</button>
+    </div>
+    <div class="output-row"><span>Excel 报销清单 <span class="format">.xlsx</span><span class="subtle template-name" id="expense-template"></span></span><button type="button" data-open="excel" aria-label="用 WPS 打开 Excel 报销清单" disabled>用 WPS 打开 ↗</button></div>
+    <div class="output-row"><span>Word 打印附件 <span class="format">.docx</span></span><button type="button" data-open="word" aria-label="用 WPS 打开 Word 打印附件" disabled>用 WPS 打开 ↗</button></div>
+  </section>
+
+  <dialog id="expense-folders-dialog" aria-labelledby="expense-folders-title">
+    <form method="dialog">
+      <h2 id="expense-folders-title">选择报销子目录</h2>
+      <p class="subtle">批次目录 data/2026.10</p>
+      <label class="field" for="expense-folder-list">子目录<select id="expense-folder-list"></select></label>
+      <div class="dialog-actions"><button value="cancel">取消</button><button value="scan" class="primary">扫描并识别</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="expense-edit-dialog" aria-labelledby="expense-edit-title">
+    <form method="dialog">
+      <h2 id="expense-edit-title">编辑费用</h2>
+      <p class="subtle" id="expense-edit-name"></p>
+      <label class="field" for="expense-edit-date">业务日期<input type="date" id="expense-edit-date"></label>
+      <label class="field" for="expense-edit-amount">确认报销金额（元）<input type="number" id="expense-edit-amount" min="0" step="0.01"></label>
+      <label class="field" for="expense-edit-note">当前凭证的附件说明<input type="text" id="expense-edit-note" maxlength="90"></label>
+      <p class="subtle">不确定的日期和金额可以留空。</p>
+      <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="save" class="primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="expense-wps-dialog" aria-labelledby="expense-wps-title">
+    <form method="dialog">
+      <h2 id="expense-wps-title">用 WPS 打开</h2>
+      <p id="expense-wps-target"></p>
+      <p class="subtle" id="expense-wps-note"></p>
+      <div class="dialog-actions"><button class="primary" value="close">关闭</button></div>
+    </form>
+  </dialog>
+</main>
+
+<style>
+#expense-workbench {
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #19222e);
+  --ink: light-dark(#182334, #e3eaf4);
+  --quiet: light-dark(#57677c, #a7b5c8);
+  --rule: light-dark(#dbe3ed, #354254);
+  --soft: light-dark(#f4f7fb, #222e3e);
+  --accent: light-dark(#214db0, #a3baff);
+  --accent-bg: light-dark(#eaf1ff, #253960);
+  --warning: light-dark(#785013, #ffd28a);
+  --action-bg: light-dark(#214db0, #a3baff);
+  --action-ink: light-dark(#fff, #13254f);
+  box-sizing: border-box;
+  max-width: 1024px;
+  margin-inline: auto;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+#expense-workbench *, #expense-workbench *::before { box-sizing: border-box; }
+#expense-workbench [hidden] { display: none !important; }
+#expense-workbench h1, #expense-workbench h2, #expense-workbench p { margin: 0; }
+#expense-workbench h1 { font-size: 17px; font-weight: 650; }
+#expense-workbench h2 { font-size: 15px; font-weight: 650; }
+#expense-workbench :is(button,select,input) { font: inherit; }
+#expense-workbench :is(button,select,input):focus-visible, #expense-workbench summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#expense-workbench :is(button,select,input) { min-height: 34px; border: 1px solid var(--rule); border-radius: 5px; background: var(--paper); color: var(--ink); padding: 5px 10px; }
+#expense-workbench :is(button,summary) { cursor: pointer; }
+#expense-workbench button:hover:not(:disabled) { background: var(--soft); }
+#expense-workbench button:disabled { color: var(--quiet); cursor: default; opacity: .66; }
+#expense-workbench button.primary { color: var(--action-ink); background: var(--action-bg); border-color: transparent; font-weight: 600; }
+#expense-workbench button.primary:hover:not(:disabled) { filter: brightness(.92); background: var(--action-bg); }
+#expense-workbench button.link { padding: 3px 0; border: 0; background: transparent; color: var(--accent); }
+#expense-workbench button.link:hover { background: transparent; text-decoration: underline; }
+#expense-workbench .app-header, #expense-workbench .section-heading, #expense-workbench .output-row, #expense-workbench .total { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#expense-workbench .app-header { padding: 13px 20px; border-bottom: 1px solid var(--rule); }
+#expense-workbench .app-name, #expense-workbench .output-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#expense-workbench .app-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; background: var(--accent-bg); color: var(--accent); font-size: 17px; font-weight: 650; }
+#expense-workbench .subtle, #expense-workbench .format { color: var(--quiet); font-size: 12px; }
+#expense-workbench .import-area { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px 24px; align-items: center; padding: 16px 20px; background: var(--soft); border-bottom: 1px solid var(--rule); }
+#expense-workbench .folder-info { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; }
+#expense-workbench .folder-path { font-weight: 600; overflow-wrap: anywhere; }
+#expense-workbench .type-info { display: flex; align-items: center; gap: 9px; }
+#expense-workbench .review { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+#expense-workbench .expenses, #expense-workbench .evidence { padding: 17px 20px; min-width: 0; }
+#expense-workbench .evidence { border-inline-start: 1px solid var(--rule); }
+#expense-workbench .expense-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; }
+#expense-workbench .expense-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--quiet); }
+#expense-workbench .expense-table th:last-child { width: 23%; }
+#expense-workbench .expense-table th.amount { width: 30%; }
+#expense-workbench .expense-table :is(th,td) { padding: 8px; border-bottom: 1px solid var(--rule); }
+#expense-workbench .expense-table td { vertical-align: middle; }
+#expense-workbench .expense-table .amount { text-align: right; font-variant-numeric: tabular-nums; }
+#expense-workbench .expense-table tr.active { background: var(--accent-bg); }
+#expense-workbench .expense-table .state { white-space: nowrap; font-size: 12px; }
+#expense-workbench .fee-button { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; font-weight: 600; }
+#expense-workbench .fee-date { display: block; }
+#expense-workbench .fee-actions { margin-top: 7px; }
+#expense-workbench .total { margin-top: 10px; flex-wrap: wrap; }
+#expense-workbench .total strong { font-size: 20px; font-variant-numeric: tabular-nums; margin-inline-start: 5px; }
+#expense-workbench .pending { color: var(--warning); }
+#expense-workbench .field { display: grid; gap: 5px; margin-top: 12px; }
+#expense-workbench .field :is(select,input) { min-width: 0; width: 100%; }
+#expense-workbench .source-preview { margin-top: 10px; padding: 10px 12px; background: var(--soft); border-radius: 5px; overflow-wrap: anywhere; }
+#expense-workbench .source-preview p + p { margin-top: 4px; }
+#expense-workbench .source-preview .source-name { font-weight: 600; }
+#expense-workbench .print-order { border-top: 1px solid var(--rule); padding: 11px 20px; }
+#expense-workbench .print-order summary .subtle { margin-inline-start: 5px; }
+#expense-workbench .print-order ol { margin: 8px 0 0; padding-inline-start: 22px; overflow-wrap: anywhere; }
+#expense-workbench .print-order li { padding-block: 2px; }
+#expense-workbench .outputs { padding: 14px 20px; border-top: 1px solid var(--rule); }
+#expense-workbench .output-row { min-height: 41px; padding-block: 5px; border-bottom: 1px solid var(--rule); }
+#expense-workbench .output-row:last-child { border-bottom: 0; }
+#expense-workbench .output-row button { min-height: 29px; padding-block: 2px; }
+#expense-workbench .output-heading { align-items: baseline; }
+#expense-workbench .outputs > .section-heading { margin-bottom: 6px; }
+#expense-workbench .format { margin-inline-start: 5px; }
+#expense-workbench .template-name { display: block; }
+#expense-workbench dialog { width: min(420px, calc(100% - 28px)); margin: auto; padding: 20px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); color: var(--ink); }
+#expense-workbench dialog::backdrop { background: #0c142966; }
+#expense-workbench dialog p { margin-top: 6px; }
+#expense-workbench .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#expense-workbench .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 691px) {
+  #expense-workbench .app-header > .subtle { margin-inline-end: 80px; }
+}
+@media (max-width: 690px) {
+  #expense-workbench .import-area, #expense-workbench .review { grid-template-columns: minmax(0, 1fr); }
+  #expense-workbench .evidence { border-inline-start: 0; border-top: 1px solid var(--rule); }
+  #expense-workbench .outputs > .section-heading { flex-wrap: wrap; }
+}
+@media (max-width: 390px) {
+  #expense-workbench :is(.app-header,.import-area,.expenses,.evidence,.print-order,.outputs) { padding-inline: 12px; }
+  #expense-workbench .expense-table :is(th,td) { padding-inline: 4px; }
+}
+@media (pointer: coarse) {
+  #expense-workbench :is(button,select,input,summary) { min-height: 44px; }
+  #expense-workbench :is(select,input) { font-size: 16px; }
+}
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('expense-workbench');
+  const byId = name => root.querySelector(`#expense-${name}`);
+  const feeFormat = new Intl.NumberFormat('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const money = cents => cents === null ? '—' : feeFormat.format(cents / 100);
+  const proof = (name, role, extract) => ({name, role, extract});
+  const templates = {
+    '差旅费': '差旅费明细表',
+    '业务招待费': '业务招待费明细表',
+    '私车公用': '私车公用报销明细表',
+    '的士费用': '的士费用明细表',
+    '其他费用': '其他费用明细表'
+  };
+  const cases = [
+    {
+      folder: '杭州出差-2026.11.03', type: '差旅费', revision: 1, generated: null, items: [
+        {name: '通行费', date: '2026-11-03', cents: 12879, note: '杭州出差通行费', documents: [
+          ...Array.from({length: 5}, (_, index) => proof(`通行费发票 ${index + 1}.pdf`, '计费依据', '5 张明细发票合计 ¥128.79，与两份汇总单核对一致。')),
+          proof('通行费电子票据汇总单(行程).pdf', '佐证', '涵盖同一组 5 张明细发票，汇总金额 ¥128.79。'),
+          proof('通行费电子票据汇总单(票据).pdf', '佐证', '涵盖同一组 5 张明细发票，汇总金额 ¥128.79。')
+        ]},
+        {name: '停车费', date: '2026-11-03', cents: 3000, note: '杭州出差停车费', documents: [
+          proof('杭州停车费30元.pdf', '计费依据', '票面金额 ¥30.00。')
+        ]}
+      ]
+    },
+    {
+      folder: '交通费', type: '的士费用', revision: 1, generated: null, items: [
+        {name: '代驾费', date: '', cents: 13100, note: '滴滴代驾，含两段行程', documents: [
+          proof('滴滴电子发票-代驾-01.pdf', '计费依据', '发票金额 ¥131.00，关联同一份行程单。'),
+          proof('行程报销单-代驾-01.pdf', '佐证', '两段代驾行程合计 ¥131.00。')
+        ]}
+      ]
+    },
+    {
+      folder: '其他报销', type: '其他费用', revision: 1, generated: null, items: [
+        {name: '订阅费', date: '2026-10-17', cents: null, note: '订阅费收据', documents: [
+          proof('codex收据10月17日.png', '待核对', '收据已收录。人民币报销金额待确认，可留空生成。')
+        ]}
+      ]
+    }
+  ];
+
+  let current = cases[0];
+  let activeFee = 0;
+  let scanning = false;
+  let generating = false;
+  const currentFee = () => current.items[activeFee];
+  const currentDocuments = () => current.items.flatMap(item => item.documents);
+  const selectedDocument = () => currentFee().documents[byId('document').selectedIndex];
+  const foldersDialog = byId('folders-dialog');
+  const editDialog = byId('edit-dialog');
+  const wpsDialog = byId('wps-dialog');
+  const exportButtons = [...root.querySelectorAll('[data-open]')];
+
+  function make(tag, content, className) {
+    const element = document.createElement(tag);
+    if (content) element.textContent = content;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function renderSource() {
+    const doc = selectedDocument();
+    const note = doc.note ?? currentFee().note;
+    const contents = [
+      make('p', `${doc.role} · 第 1 页`, 'subtle'),
+      make('p', doc.name, 'source-name'),
+      make('p', doc.extract)
+    ];
+    if (note) contents.push(make('p', `附件说明　${note}`, 'subtle'));
+    byId('source').replaceChildren(...contents);
+  }
+
+  function renderEvidence() {
+    const {documents} = currentFee();
+    byId('evidence-count').textContent = `${documents.length} 份`;
+    byId('document').replaceChildren(...documents.map((doc, index) => new Option(`${index + 1}. ${doc.name}`)));
+    renderSource();
+  }
+
+  function renderFees() {
+    byId('rows').replaceChildren(...current.items.map((item, index) => {
+      const row = make('tr');
+      const isSelected = index === activeFee;
+      if (isSelected) row.className = 'active';
+      const label = make('button', item.name, 'link fee-button');
+      label.type = 'button';
+      label.setAttribute('aria-pressed', String(isSelected));
+      label.addEventListener('click', () => {
+        activeFee = index;
+        renderFees();
+        renderEvidence();
+        byId('rows').rows[index].querySelector('button').focus();
+      });
+      const name = make('td');
+      const missing = [];
+      if (!item.date) missing.push('日期');
+      if (item.cents === null) missing.push('金额');
+      name.append(label, make('span', item.date || '日期留空', 'subtle fee-date'));
+      row.append(name, make('td', money(item.cents), 'amount'), make('td', missing.length ? '待核对' : '已确认', missing.length ? 'state pending' : 'state'));
+      return row;
+    }));
+    const amounts = current.items.map(item => item.cents).filter(cents => cents !== null);
+    const pending = current.items.filter(item => !item.date || item.cents === null).length;
+    const total = amounts.length ? amounts.reduce((sum, cents) => sum + cents, 0) : null;
+    byId('total').textContent = total === null ? '—' : `¥${money(total)}`;
+    byId('pending').textContent = pending ? `${pending} 笔待核对，可留空生成` : '全部已确认';
+  }
+
+  function renderOutputs() {
+    const isCurrent = current.generated === current.revision;
+    const status = scanning ? '正在识别' : generating ? '正在生成' : isCurrent ? `已生成 · 草稿 v${current.revision}` : current.generated !== null ? '草稿已更新，请重新生成' : '尚未生成';
+    byId('export-status').textContent = status;
+    byId('template').textContent = templates[current.type];
+    byId('generate').textContent = current.generated === null ? '生成清单和附件' : '重新生成';
+    byId('generate').disabled = scanning || generating;
+    byId('choose').disabled = scanning || generating;
+    byId('type').disabled = scanning || generating;
+    byId('edit').disabled = generating;
+    exportButtons.forEach(button => { button.disabled = !isCurrent || generating || scanning; });
+  }
+
+  function renderCase() {
+    const documents = currentDocuments();
+    byId('path').textContent = `2026.10 / ${current.folder}`;
+    byId('type').value = current.type;
+    byId('count').textContent = `${current.items.length} 笔 · ${documents.length} 份凭证`;
+    byId('order-count').textContent = `${documents.length} 份 · A4 每页两个位置`;
+    byId('order-list').replaceChildren(...documents.map(doc => make('li', `${doc.name} · ${doc.role}`)));
+    renderFees();
+    renderEvidence();
+    renderOutputs();
+  }
+
+  byId('folder-list').replaceChildren(...cases.map((entry, index) => new Option(entry.folder, index)));
+  byId('choose').addEventListener('click', () => {
+    byId('folder-list').value = cases.indexOf(current);
+    foldersDialog.returnValue = '';
+    foldersDialog.showModal();
+  });
+  foldersDialog.addEventListener('close', () => {
+    if (foldersDialog.returnValue !== 'scan') return;
+    current = cases[Number(byId('folder-list').value)];
+    activeFee = 0;
+    scanning = true;
+    byId('review').hidden = true;
+    byId('order').hidden = true;
+    byId('order').open = false;
+    byId('path').textContent = `2026.10 / ${current.folder}`;
+    byId('type').value = current.type;
+    renderOutputs();
+    setTimeout(() => {
+      scanning = false;
+      byId('review').hidden = false;
+      byId('order').hidden = false;
+      renderCase();
+      byId('choose').focus();
+    }, 450);
+  });
+
+  byId('type').addEventListener('change', () => {
+    current.type = byId('type').value;
+    current.revision++;
+    renderOutputs();
+  });
+  byId('document').addEventListener('change', renderSource);
+  byId('edit').addEventListener('click', () => {
+    const item = currentFee();
+    const doc = selectedDocument();
+    byId('edit-name').textContent = `${item.name} · ${doc.name}`;
+    byId('edit-date').value = item.date;
+    byId('edit-amount').value = item.cents === null ? '' : (item.cents / 100).toFixed(2);
+    byId('edit-note').value = doc.note ?? item.note;
+    editDialog.returnValue = '';
+    editDialog.showModal();
+  });
+  editDialog.addEventListener('close', () => {
+    if (editDialog.returnValue !== 'save') return;
+    const item = currentFee();
+    const doc = selectedDocument();
+    const amount = byId('edit-amount').value;
+    const cents = amount === '' ? null : Math.round(Number(amount) * 100);
+    const date = byId('edit-date').value;
+    const note = byId('edit-note').value.trim();
+    if (item.date === date && item.cents === cents && (doc.note ?? item.note) === note) return;
+    Object.assign(item, {date, cents});
+    doc.note = note;
+    current.revision++;
+    renderFees();
+    renderSource();
+    renderOutputs();
+  });
+
+  function showWps(name, note) {
+    byId('wps-target').textContent = name;
+    byId('wps-note').textContent = note;
+    wpsDialog.showModal();
+  }
+
+  byId('open-source').addEventListener('click', () => {
+    const doc = selectedDocument();
+    showWps(doc.name, '原型演示。正式应用在 WPS 中打开来源文件。');
+  });
+  byId('generate').addEventListener('click', () => {
+    generating = true;
+    renderOutputs();
+    setTimeout(() => {
+      current.generated = current.revision;
+      generating = false;
+      renderOutputs();
+    }, 500);
+  });
+  exportButtons.forEach(button => button.addEventListener('click', () => {
+    const isExcel = button.dataset.open === 'excel';
+    const suffix = isExcel ? '报销清单.xlsx' : '打印附件.docx';
+    showWps(`${current.folder}-${suffix}`, isExcel
+      ? '原型演示。正式应用在 WPS 中打开报销清单，可预览和打印。'
+      : '原型演示。正式应用在 WPS 中打开打印附件，按 A4 预览并选择打印机。');
+  }));
+
+  renderCase();
+})();
+</script>
+</body>
+</html>

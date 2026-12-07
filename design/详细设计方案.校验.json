@@ -1,0 +1,389 @@
+{
+  "schema_version": "1.0",
+  "toolkit_version": "0.1.0",
+  "run_id": "5e2c57ca3512499ea53a6237431af9d9",
+  "skill": "ewan-architecture-design",
+  "mode": "design",
+  "status": "complete",
+  "verdict": "pass",
+  "review_mode": "self",
+  "delegation": null,
+  "subject": {
+    "files": [
+      {
+        "path": "data/2026.10/交通费/行程报销单-代驾-01.pdf",
+        "state": "present",
+        "sha256": "797b121a840d82d91e54e7a5d5f6ab35c904ddb9d777e9861aae2e9c1be5dab9"
+      },
+      {
+        "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(行程).pdf",
+        "state": "present",
+        "sha256": "ed8db2528fce9a3a737ffaadfc062839bbdd5ba0f1a5d76b9cd56ce27bd1f87f"
+      },
+      {
+        "path": "data/3、报销制度-空白表格模板 .xlsx",
+        "state": "present",
+        "sha256": "369f25b49f1b2bae6598b1a0713c6e0a066e43b038ed1464fea7d0f8c25dcd83"
+      },
+      {
+        "path": "data/宁波&西安公司费用报销管理规定（2026版）.pdf",
+        "state": "present",
+        "sha256": "3b5de1875445d781efa846a0d270ff0a65a1de9f5489622c77d4412b138feaf6"
+      },
+      {
+        "path": "design/RPD.md",
+        "state": "present",
+        "sha256": "163a17e4e1e1db2632629d55c37343a8a312150c80b0b9284065f09d9fab4dcb"
+      },
+      {
+        "path": "design/原型设计.html",
+        "state": "present",
+        "sha256": "54987a5f4b62e118c8e52f9206844f7f8ff5fe8aca13320ac45bdf51eafab201"
+      },
+      {
+        "path": "design/总体设计方案.md",
+        "state": "present",
+        "sha256": "cc8a67e93f8df1e0f71499ae1666b828850a973c9c50ba00eb4d8f5dca288965"
+      },
+      {
+        "path": "design/详细设计方案.md",
+        "state": "present",
+        "sha256": "dd62fdb2b2035b3a6f7b52b0564878c8701963e4a47c02908e0ec8615b7779d0"
+      },
+      {
+        "path": "plan-review-reports/review-详细设计方案-20261119.md",
+        "state": "present",
+        "sha256": "1bd315c444902c1d5e6410bc903a48a3a36903c8c4b5c7dca03f6b313a57e881"
+      },
+      {
+        "path": "validation/公共OCR环境验证-20261119.md",
+        "state": "present",
+        "sha256": "46dbfc87cf1b0a939b535b5cc159673b91a649ddaf1b6e8b235ef1a82bd817cc"
+      },
+      {
+        "path": "validation/发票OCR样本验证-20261119.md",
+        "state": "present",
+        "sha256": "f89235ce008da5b244e2c7e263386ef959289696ec9c9f32c8e9470af24b2bf4"
+      }
+    ],
+    "git": null
+  },
+  "environment": {
+    "host": "macOS 26.6 arm64",
+    "model": "unavailable",
+    "runtime": "Python 3.11.18，v1.2 设计交接自评。"
+  },
+  "findings": [],
+  "unchecked": [],
+  "evidence": [
+    {
+      "id": "D",
+      "path": "design/详细设计方案.md",
+      "sha256": "dd62fdb2b2035b3a6f7b52b0564878c8701963e4a47c02908e0ec8615b7779d0",
+      "summary": "详细设计正文、接口样例、表映射、异常恢复及验收对照。"
+    },
+    {
+      "id": "P",
+      "path": "design/原型设计.html",
+      "sha256": "54987a5f4b62e118c8e52f9206844f7f8ff5fe8aca13320ac45bdf51eafab201",
+      "summary": "工作台交互、按钮状态及样例值。"
+    },
+    {
+      "id": "G",
+      "path": "design/总体设计方案.md",
+      "sha256": "cc8a67e93f8df1e0f71499ae1666b828850a973c9c50ba00eb4d8f5dca288965",
+      "summary": "总体约束、六项需求和已选技术路线。"
+    },
+    {
+      "id": "R",
+      "path": "design/RPD.md",
+      "sha256": "163a17e4e1e1db2632629d55c37343a8a312150c80b0b9284065f09d9fab4dcb",
+      "summary": "原始需求内容（RTF 编码）。"
+    },
+    {
+      "id": "T",
+      "path": "data/3、报销制度-空白表格模板 .xlsx",
+      "sha256": "369f25b49f1b2bae6598b1a0713c6e0a066e43b038ed1464fea7d0f8c25dcd83",
+      "summary": "五个空表的名称、单元格、公式及打印区域。"
+    },
+    {
+      "id": "F",
+      "path": "data/宁波&西安公司费用报销管理规定（2026版）.pdf",
+      "sha256": "3b5de1875445d781efa846a0d270ff0a65a1de9f5489622c77d4412b138feaf6",
+      "summary": "公司制度第三章（三）、（四）及附件 1。"
+    },
+    {
+      "id": "O",
+      "path": "validation/发票OCR样本验证-20261119.md",
+      "sha256": "f89235ce008da5b244e2c7e263386ef959289696ec9c9f32c8e9470af24b2bf4",
+      "summary": "发票与两张原始收据的逐票基线。"
+    },
+    {
+      "id": "E",
+      "path": "validation/公共OCR环境验证-20261119.md",
+      "sha256": "46dbfc87cf1b0a939b535b5cc159673b91a649ddaf1b6e8b235ef1a82bd817cc",
+      "summary": "macOS 公共识别环境的实测范围。"
+    },
+    {
+      "id": "S",
+      "path": "data/2026.10/交通费/行程报销单-代驾-01.pdf",
+      "sha256": "797b121a840d82d91e54e7a5d5f6ab35c904ddb9d777e9861aae2e9c1be5dab9",
+      "summary": "两次业务行程发生日及分段金额。"
+    },
+    {
+      "id": "H",
+      "path": "data/2026.10/杭州出差-2026.11.03/通行费电子票据汇总单(行程).pdf",
+      "sha256": "ed8db2528fce9a3a737ffaadfc062839bbdd5ba0f1a5d76b9cd56ce27bd1f87f",
+      "summary": "杭州通行费含税票面金额和五个去重票号。"
+    },
+    {
+      "id": "V",
+      "path": "plan-review-reports/review-详细设计方案-20261119.md",
+      "sha256": "1bd315c444902c1d5e6410bc903a48a3a36903c8c4b5c7dca03f6b313a57e881",
+      "summary": "DeepSeek 对 v1.1 的十项意见及原审查边界。"
+    }
+  ],
+  "coverage": [
+    {
+      "id": "R01",
+      "status": "checked",
+      "note": "目录边界、规范路径、重扫与成对发布，A01/A10。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "G",
+        "R"
+      ]
+    },
+    {
+      "id": "R02",
+      "status": "checked",
+      "note": "实物核对五个工作表及列、行、合计、签字和打印区域，A02/A03/A08。",
+      "evidence_ids": [
+        "D",
+        "G",
+        "T",
+        "F"
+      ]
+    },
+    {
+      "id": "R03",
+      "status": "checked",
+      "note": "行程匹配、同票占用、通行组与里程算法，A03–A05。",
+      "evidence_ids": [
+        "D",
+        "R",
+        "S",
+        "H"
+      ]
+    },
+    {
+      "id": "R04",
+      "status": "checked",
+      "note": "识别来源、外币和人民币、人工确认/替票、空与零，A06–A08。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "O",
+        "E"
+      ]
+    },
+    {
+      "id": "R05",
+      "status": "checked",
+      "note": "逐页清册、双格几何、注释及整页例外，A03/A09。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "G",
+        "H"
+      ]
+    },
+    {
+      "id": "R06",
+      "status": "checked",
+      "note": "A09–A13 覆盖 WPS、双端安装、故障恢复及固定样本质量/性能验收条件。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "G",
+        "E"
+      ]
+    },
+    {
+      "id": "D1",
+      "status": "checked",
+      "note": "标出项目现状、样本事实、原型日期偏差及财务条件，第 1、4、11 节。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "G",
+        "R",
+        "F",
+        "O"
+      ]
+    },
+    {
+      "id": "D2",
+      "status": "checked",
+      "note": "遵循单机技术与工作台边界，记录目录与版本取舍，第 2、3、9、12 节。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "G"
+      ]
+    },
+    {
+      "id": "D3",
+      "status": "checked",
+      "note": "字段级契约、状态、金额来源、持久化、文件协议及错误出口，第 2–10 节。",
+      "evidence_ids": [
+        "D",
+        "P",
+        "T",
+        "S",
+        "H"
+      ]
+    },
+    {
+      "id": "D4",
+      "status": "checked",
+      "note": "定义并发、崩溃恢复、模板版本和旧库恢复，第 6、9 节。",
+      "evidence_ids": [
+        "D",
+        "G"
+      ]
+    },
+    {
+      "id": "D5",
+      "status": "checked",
+      "note": "六项需求映射 A01–A13，区分确定性门槛、待冻结预算、待实物样本。",
+      "evidence_ids": [
+        "D",
+        "G",
+        "O",
+        "E",
+        "T"
+      ]
+    },
+    {
+      "id": "D6",
+      "status": "checked",
+      "note": "五项取舍与待决策条件，第 12 节，财务待定项均有现行处理分支。",
+      "evidence_ids": [
+        "D",
+        "G",
+        "F"
+      ]
+    },
+    {
+      "id": "F1",
+      "status": "checked",
+      "note": "状态、请求重放与失败新号重试，第 3、6、9 节和 A10。",
+      "evidence_ids": [
+        "D",
+        "V"
+      ]
+    },
+    {
+      "id": "F2",
+      "status": "checked",
+      "note": "缓存与输出卷暂存区分，第 6、9 节。",
+      "evidence_ids": [
+        "D",
+        "V",
+        "G"
+      ]
+    },
+    {
+      "id": "F3",
+      "status": "checked",
+      "note": "区分 13/13 实测基准、OCR 超时与待标定的资源预算，A06/A11/A13。",
+      "evidence_ids": [
+        "D",
+        "V",
+        "O",
+        "E"
+      ]
+    },
+    {
+      "id": "F4",
+      "status": "checked",
+      "note": "按责任角色和里程碑登记，核实 A03 与差旅的士口径无依赖，第 12 节。",
+      "evidence_ids": [
+        "D",
+        "V",
+        "F",
+        "H"
+      ]
+    },
+    {
+      "id": "F5",
+      "status": "checked",
+      "note": "按真实列宽计算行高，说明溢出停止本次发布，A02/A08/A09。",
+      "evidence_ids": [
+        "D",
+        "V",
+        "T"
+      ]
+    },
+    {
+      "id": "F6",
+      "status": "checked",
+      "note": "明确版本差异判据及同值重扫规则，第 3、6 节及 A08。",
+      "evidence_ids": [
+        "D",
+        "V"
+      ]
+    },
+    {
+      "id": "F7",
+      "status": "checked",
+      "note": "日志抽查、独占锁、异常退出与键盘焦点，A06/A08/A10。",
+      "evidence_ids": [
+        "D",
+        "V"
+      ]
+    },
+    {
+      "id": "F8",
+      "status": "checked",
+      "note": "专用根登记、标记和同名普通目录，第 4、6、9 节及 A01。",
+      "evidence_ids": [
+        "D",
+        "V"
+      ]
+    },
+    {
+      "id": "F9",
+      "status": "checked",
+      "note": "核对七张表的实际名称、处理依据和公里数列，第 7 节。",
+      "evidence_ids": [
+        "D",
+        "V",
+        "T"
+      ]
+    },
+    {
+      "id": "F10",
+      "status": "checked",
+      "note": "事务回滚和从备份恢复分别有触发判据，第 9 节及 A12。",
+      "evidence_ids": [
+        "D",
+        "V"
+      ]
+    }
+  ],
+  "executions": [],
+  "policy_id": "design",
+  "summary": "已对照 v1.1 的 F1–F10 修订设计并补入 A13。当前文档与关键输入摘要已复核。产品性能、WPS 打印和外部样本仍按第 11、12 节实测。",
+  "plan": null,
+  "issues_found": 0,
+  "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "issues": []
+}

@@ -21,6 +21,7 @@ import expenseassistant.output.ExportSnapshot.AttachmentPage;
 import expenseassistant.output.ExportSnapshot.UnavailableSource;
 import expenseassistant.output.TemplateArchive;
 import expenseassistant.output.TemplateCatalog;
+import expenseassistant.output.TravelTaxiRows;
 import expenseassistant.platform.AppVersion;
 import expenseassistant.platform.ReimburserSettings;
 import expenseassistant.platform.WpsLauncher;
@@ -1039,7 +1040,9 @@ public final class Workbench extends ScrollPane implements AutoCloseable {
     private void renderOutput() {
         if (view == null) return;
         var info = view.info();
-        templateName.setText(Objects.toString(TemplateCatalog.companySheetName(info.type()), "待选择报销类型"));
+        String sheetName = Objects.toString(TemplateCatalog.companySheetName(info.type()), "待选择报销类型");
+        templateName.setText(showsTravelTaxiSheet(view)
+                ? sheetName + " + " + TemplateCatalog.companySheetName(CaseType.TAXI) : sheetName);
         if (outputState == null) {
             outputStatus.setText("正在检查成品记录…");
             outputRoot.setText("");
@@ -1401,10 +1404,17 @@ public final class Workbench extends ScrollPane implements AutoCloseable {
 
     private static String policy(CaseView view) {
         if (view.info().type() != CaseType.TRAVEL) return "";
-        boolean taxi = view.items().stream().anyMatch(item -> item.amounts().containsKey(Component.TAXI));
         return "请核对 OA 出差申请。"
-                + (taxi ? " 的士费用按 G 列填列，请核对明细附表和同日交通补贴冲突。" : "")
+                + (showsTravelTaxiSheet(view) ? " 的士费用按 G 列填列，请核对明细附表和同日交通补贴冲突。" : "")
                 + " 同日招待与伙食补贴、未住宿资格请按财务制度核对。";
+    }
+
+    private static boolean showsTravelTaxiSheet(CaseView view) {
+        try {
+            return !TravelTaxiRows.project(view).isEmpty();
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
     }
 
     private static String unitId(Relation relation) { return relation.unit() == null ? null : relation.unit().unitId(); }

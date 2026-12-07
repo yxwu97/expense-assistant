@@ -6,9 +6,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import javax.imageio.ImageIO;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -30,6 +33,7 @@ import expenseassistant.matching.ExpenseMatcher.Role;
 import expenseassistant.output.ExportSnapshot;
 import expenseassistant.output.ExportSnapshot.Layout;
 import expenseassistant.platform.AppPaths;
+import expenseassistant.recognition.AttachmentImages.CropMode;
 import expenseassistant.recognition.PageParser;
 import expenseassistant.recognition.PageResult;
 import expenseassistant.recognition.RecognitionService;
@@ -73,6 +77,7 @@ class DraftServiceTest {
         var missing = services.scan(info.id(), edited.info().revision());
         assertEquals(3000L, missing.confirmedTotal());
         assertTrue(missing.items().getFirst().reviewReasons().contains("TOLL_RECONCILIATION_REQUIRED"));
+        assertTrue(missing.unavailable().isEmpty());
         assertEquals(1, missing.claims().size());
         var reopened = new DraftService(Database.open(services.database().file()), new CaseJobs(), services.recognition());
         assertEquals(missing, reopened.load(info.id()));
@@ -91,17 +96,21 @@ class DraftServiceTest {
         assertEquals(2, first.attachments().size());
         assertEquals(1, first.claims().size());
 
+        var original = first.sources().stream().filter(source -> source.relativePath().startsWith("滴滴电子发票"))
+                .findFirst().orElseThrow();
         var edited = services.drafts().apply(info.id(), first.info().revision(),
-                List.of(new SetField(item.id(), "description", "代驾核对"), new SetField(item.id(), "startDate", null)));
+                List.of(new SetField(item.id(), "description", "代驾核对"), new SetField(item.id(), "startDate", null),
+                        new SetCaption(original.docId(), 1, "原件说明")));
         assertNull(edited.items().getFirst().startDate());
         assertEquals(13100L, edited.confirmedTotal());
         assertEquals(edited.info().revision(), services.scan(info.id(), edited.info().revision()).info().revision());
 
-        var original = first.sources().stream().filter(source -> source.relativePath().startsWith("滴滴电子发票")).findFirst().orElseThrow();
-        Files.move(folder.resolve(original.relativePath()), folder.resolve("移动-" + original.relativePath()));
+        Path moved = Files.createDirectory(folder.resolve("移动")).resolve("改名.pdf");
+        Files.move(folder.resolve(original.relativePath()), moved);
         var renamed = services.scan(info.id(), edited.info().revision());
         assertEquals(item.id(), renamed.items().getFirst().id());
         assertEquals("代驾核对", renamed.items().getFirst().description());
+        assertEquals("原件说明", renamed.attachments().getFirst().caption());
         assertEquals(13100L, renamed.confirmedTotal());
 
         var savedMinor = services.drafts().apply(info.id(), renamed.info().revision(),
@@ -113,6 +122,385 @@ class DraftServiceTest {
                         new SetAmount(item.id(), Component.TAXI, "USD", 12L, "币种不适用"))));
         assertEquals("INVALID_CHANGE", rollback.code());
         assertEquals(savedMinor, services.drafts().load(info.id()));
+    }
+
+    @Test
+    void deletingEditedRideAndTripRemovesTheirDraftStateAndKeepsHotel() throws Exception {
+        var services = setup();
+        var first = scanOriginalHangzhou(services);
+        var ride = first.items().stream().filter(item -> "RIDE".equals(item.subtype())).findFirst().orElseThrow();
+        var edited = edit(services, first, new SetField(ride.id(), "description", "已核对网约车"),
+                new SetField(ride.id(), "startDate", null), new SetAmount(ride.id(), Component.TAXI, "CNY", 1811L, "人工核定"));
+        var folder = first.info().folder();
+        Files.delete(folder.resolve("滴滴电子发票-杭州-01.pdf"));
+        Files.delete(folder.resolve("行程报销单-杭州-01.pdf"));
+        Files.copy(services.batch().resolve("杭州出差-2026.10.21/付款凭证02.jpg"), folder.resolve("付款凭证02.jpg"));
+
+        var rescanned = services.scan(first.info().id(), edited.info().revision());
+        assertStayOnly(rescanned);
+        assertEquals(2, rescanned.attachments().size());
+        assertTrue(rescanned.overrides().isEmpty());
+        assertEquals(2L, countDraftRows(services, rescanned, "source_document"));
+        assertEquals(2L, countDraftRows(services, rescanned, "source_path"));
+        assertStableRescan(services, rescanned);
+    }
+
+    @Test
+    void rescanPurgesAlreadyInactiveLegacySourcesAndOrphanedOverrides() throws Exception {
+        var services = setup();
+        var first = scanOriginalHangzhou(services);
+        var activity = first.items().stream().filter(item -> "RIDE".equals(item.subtype())).findFirst().orElseThrow();
+        var removed = first.sources().stream().filter(source -> !source.relativePath().startsWith("住宿票")).toList();
+        var edited = edit(services, first, new SetField(activity.id(), "description", "旧版遗留费用"),
+                new SetCaption(removed.getFirst().docId(), 1, "旧版说明"));
+        for (var source : removed) Files.delete(first.info().folder().resolve(source.relativePath()));
+        services.database().transaction(connection -> {
+            var store = new DraftStore(connection, first.info().id());
+            for (var path : store.activeBindings()) {
+                if (!path.relative().startsWith("住宿票")) store.deactivate(path, first.info().scanGeneration() + 1);
+            }
+            store.putOverride(new CaseView.OverrideView("orphan", "description", "SET", "孤儿覆盖", List.of(), 0));
+            store.putOverride(new CaseView.OverrideView(removed.getFirst().docId(), DraftProjection.SOURCE_VERSION,
+                    "ACCEPTED", "older-document", List.of(), edited.info().revision()));
+            return null;
+        });
+        var legacy = services.drafts().load(first.info().id());
+        assertEquals(2, legacy.unavailable().size());
+        assertEquals("旧版遗留费用", item(legacy, activity.id()).description());
+        assertEquals(3, legacy.overrides().size());
+
+        var updated = services.scan(first.info().id(), legacy.info().revision());
+        assertStayOnly(updated);
+        assertEquals(1, updated.sources().size());
+        assertTrue(updated.overrides().isEmpty());
+        assertTrue(updated.attachmentSettings().isEmpty());
+        assertEquals(1L, countDraftRows(services, updated, "source_document"));
+        assertEquals(1L, countDraftRows(services, updated, "source_path"));
+        assertStableRescan(services, updated);
+    }
+
+    @Test
+    void survivingTripStatementDoesNotKeepDeletedRideItem() throws Exception {
+        var services = setup();
+        var first = scanOriginalHangzhou(services);
+        var ride = first.items().stream().filter(item -> "RIDE".equals(item.subtype())).findFirst().orElseThrow();
+        var statement = first.sources().stream().filter(source -> source.relativePath().startsWith("行程报销单"))
+                .findFirst().orElseThrow().units().getFirst();
+        var linked = edit(services, first, new SetField(ride.id(), "description", "计费依据为网约车发票"),
+                new LinkEvidence(ride.id(), statement.unitId(), Role.SUPPORT, null, false));
+        var unlinked = edit(services, linked, new LinkEvidence(ride.id(), statement.unitId(), null, null, false));
+        assertEquals(2, unlinked.overrides().stream().filter(value -> value.targetId().equals(ride.id())).count());
+        Files.delete(first.info().folder().resolve("滴滴电子发票-杭州-01.pdf"));
+
+        var updated = services.scan(first.info().id(), unlinked.info().revision());
+        assertStayOnly(updated);
+        assertEquals(1, updated.unassignedCount());
+        assertTrue(updated.overrides().isEmpty());
+        assertStableRescan(services, updated);
+    }
+
+    @Test
+    void brokenFileKeepsSettingsThroughAPathErrorAndRestoresThemWithOriginalBytes() throws Exception {
+        var services = setup();
+        var folder = hotelOnlyFolder(services);
+        var path = folder.resolve("住宿票-365元.pdf");
+        var alias = Files.copy(path, folder.resolve("尾部副本.pdf"));
+        var originalBytes = Files.readAllBytes(path);
+        var first = scanFolder(services, folder);
+        var source = first.sources().getFirst();
+        var item = first.items().getFirst();
+        var edited = edit(services, first, new SetField(item.id(), "description", "住宿自定义"),
+                new SetAttachment(source.docId(), 1, 1, "自定义说明", Layout.TWO_PER_PAGE, 3L, null));
+
+        Files.writeString(path, "文件头损坏");
+        Files.delete(alias);
+        var broken = services.scan(first.info().id(), edited.info().revision());
+        assertSinglePathError(broken, "住宿票-365元.pdf", "PAGE_UNRENDERABLE");
+        assertTrue(broken.sources().getFirst().missing());
+        assertEquals(edited.overrides(), broken.overrides());
+        assertEquals(edited.attachmentSettings(), broken.attachmentSettings());
+        assertTrue(item(broken, item.id()).reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+        assertStableRescan(services, broken);
+
+        var excluded = edit(services, broken, new DraftService.ExcludePath("住宿票-365元.pdf", "已定位故障"));
+        assertTrue(excluded.unavailable().isEmpty());
+        Files.write(path, originalBytes);
+        var recovered = services.scan(first.info().id(), excluded.info().revision());
+        assertStayOnly(recovered);
+        assertEquals(edited.overrides(), recovered.overrides());
+        assertEquals(edited.attachmentSettings(), recovered.attachmentSettings());
+        assertEquals("住宿自定义", item(recovered, item.id()).description());
+        assertEquals("自定义说明", recovered.attachments().getFirst().caption());
+    }
+
+    @Test
+    void validFileHeaderWithFailedDecodingDoesNotPurgeThePreviousSource() throws Exception {
+        var services = setup();
+        var first = scanFolder(services, hotelOnlyFolder(services));
+        var source = first.sources().getFirst();
+        String itemId = first.items().getFirst().id();
+        var edited = edit(services, first, new SetField(itemId, "description", "人工核对"),
+                new SetAttachment(source.docId(), 1, 1, "原件说明", Layout.TWO_PER_PAGE, 2L, null));
+        Path path = first.info().folder().resolve(source.relativePath());
+        byte[] originalBytes = Files.readAllBytes(path);
+        Files.writeString(path, "%PDF-1.7\ntruncated body\n");
+
+        CaseView broken;
+        try (var ticket = services.scans().begin(first.info().id(), edited.info().revision())) {
+            var scan = services.scans().scan(ticket);
+            assertEquals(1, scan.files().size());
+            assertTrue(scan.issues().isEmpty());
+            broken = services.drafts().mergeScan(scan);
+        }
+        assertSinglePathError(broken, source.relativePath(), "PAGE_UNRENDERABLE");
+        assertEquals(source.docId(), broken.sources().getFirst().docId());
+        assertEquals(edited.attachmentSettings(), broken.attachmentSettings());
+        assertEquals(edited.overrides(), broken.overrides());
+        assertStableRescan(services, broken);
+
+        Files.write(path, originalBytes);
+        var recovered = services.scan(first.info().id(), broken.info().revision());
+        assertStayOnly(recovered);
+        assertEquals(edited.attachmentSettings(), recovered.attachmentSettings());
+        assertEquals(edited.overrides(), recovered.overrides());
+        assertEquals("原件说明", recovered.attachments().getFirst().caption());
+        assertEquals("人工核对", item(recovered, itemId).description());
+    }
+
+    @Test
+    void firstImportOfUndecodableFileKeepsItsPageErrorOnUnchangedRescan() throws Exception {
+        var services = setup();
+        var folder = Files.createDirectory(services.batch().resolve("其他费用"));
+        Files.writeString(folder.resolve("破损原件.pdf"), "%PDF-1.7\ntruncated body\n");
+        var first = scanFolder(services, folder);
+        assertEquals(1, first.unavailable().size());
+        assertEquals(1, first.unavailable().getFirst().sourcePage());
+        assertEquals("PAGE_UNRENDERABLE", first.unavailable().getFirst().code());
+        var repeated = assertStableRescan(services, first);
+        assertEquals(first.unavailable(), repeated.unavailable());
+    }
+
+    @Test
+    void temporarilyUnreadableFileRetainsFieldOverridesWithoutDuplicatePageErrors() throws Exception {
+        var services = setup();
+        var first = scanFolder(services, hotelOnlyFolder(services));
+        String id = first.items().getFirst().id();
+        String relative = first.sources().getFirst().relativePath();
+        var edited = edit(services, first, new SetField(id, "description", "临时不可读前的人工说明"));
+        assertTrue(edited.overrides().getFirst().sourceHashes().isEmpty());
+        var unreadable = scanWithIssue(services, edited, relative, "PATH_UNREADABLE", false);
+        assertSinglePathError(unreadable, relative, "PATH_UNREADABLE");
+        assertFalse(unreadable.sources().getFirst().missing());
+        assertEquals(edited.overrides(), unreadable.overrides());
+
+        var recovered = services.scan(first.info().id(), unreadable.info().revision());
+        assertStayOnly(recovered);
+        assertEquals("临时不可读前的人工说明", item(recovered, id).description());
+        assertEquals(edited.overrides(), recovered.overrides());
+    }
+
+    @Test
+    void pendingScanErrorUnderUnreadableSubtreeStillProtectsEarlierSettings() throws Exception {
+        var services = setup();
+        var folder = hotelOnlyFolder(services);
+        String relative = "子目录/住宿票-365元.pdf";
+        Files.createDirectory(folder.resolve("子目录"));
+        Files.move(folder.resolve("住宿票-365元.pdf"), folder.resolve(relative));
+        var first = scanFolder(services, folder);
+        var edited = edit(services, first, new SetCaption(first.sources().getFirst().docId(), 1, "保留说明"),
+                new SetField(first.items().getFirst().id(), "description", "保留人工核对"));
+        var changed = scanWithIssue(services, edited, relative, "SOURCE_CHANGED", false);
+        assertSinglePathError(changed, relative, "SOURCE_CHANGED");
+        var unreadable = scanWithIssue(services, changed, "子目录", "PATH_UNREADABLE", true);
+        assertTrue(unreadable.unavailable().stream().allMatch(issue -> issue.sourcePage() == 0));
+        assertTrue(unreadable.unavailable().stream().anyMatch(issue -> "子目录".equals(issue.relativePath())));
+        assertEquals(edited.overrides(), unreadable.overrides());
+        assertEquals(edited.attachmentSettings(), unreadable.attachmentSettings());
+
+        var recovered = services.scan(first.info().id(), unreadable.info().revision());
+        assertStayOnly(recovered);
+        assertEquals(edited.attachmentSettings(), recovered.attachmentSettings());
+        assertEquals(edited.overrides(), recovered.overrides());
+    }
+
+    @Test
+    void rescanWhileOnlyPageIsExcludedKeepsFieldEditsForUndo() throws Exception {
+        var services = setup();
+        var first = scanFolder(services, hotelOnlyFolder(services));
+        var item = first.items().getFirst();
+        var source = first.sources().getFirst();
+        var edited = edit(services, first, new SetField(item.id(), "startDate", "2026-10-20"),
+                new SetField(item.id(), "description", "保留备注"));
+        var excluded = edit(services, edited,
+                new SetAttachment(source.docId(), 1, 1, null, Layout.TWO_PER_PAGE, null, "暂时排除本页"));
+        var rescanned = assertStableRescan(services, excluded);
+        assertEquals(edited.overrides(), rescanned.overrides());
+        assertNull(rescanned.confirmedTotal());
+        assertTrue(rescanned.attachments().isEmpty());
+
+        var recovered = edit(services, rescanned,
+                new SetAttachment(source.docId(), 1, 1, null, Layout.TWO_PER_PAGE, null, null));
+        assertStayOnly(recovered);
+        assertEquals(LocalDate.parse("2026-10-20"), item(recovered, item.id()).startDate());
+        assertEquals("保留备注", item(recovered, item.id()).description());
+    }
+
+    @Test
+    void deletedManualSourceAndLinkedSupportDoNotLeaveOverridesOrLockRetainedItem() throws Exception {
+        var services = setup();
+        var folder = hotelOnlyFolder(services);
+        var manual = folder.resolve("补录依据.pdf");
+        var support = folder.resolve("佐证.pdf");
+        ReceiptFixtures.writePdf(manual, "Supporting material one");
+        ReceiptFixtures.writePdf(support, "Supporting material two");
+        var first = scanFolder(services, folder);
+        var hotel = first.items().getFirst();
+        var edited = edit(services, first,
+                new DraftService.AddExpense(sourceUnit(first, manual), "人工费用", null, null),
+                new LinkEvidence(hotel.id(), sourceUnit(first, support), Role.SUPPORT, null, false));
+        assertEquals(2, edited.items().size());
+        assertEquals(2, edited.overrides().size());
+        Files.delete(manual);
+        Files.delete(support);
+
+        var rescanned = services.scan(first.info().id(), edited.info().revision());
+        assertStayOnly(rescanned);
+        assertTrue(rescanned.overrides().isEmpty());
+        assertFalse(item(rescanned, hotel.id()).reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+        assertStableRescan(services, rescanned);
+    }
+
+    @Test
+    void samePathReplacementAfterScanErrorStillRequiresReview() throws Exception {
+        var services = setup();
+        var first = scanFolder(services, hotelOnlyFolder(services));
+        var original = first.sources().getFirst();
+        String relative = original.relativePath();
+        var changed = scanWithIssue(services, first, relative, "SOURCE_CHANGED", false);
+        assertSinglePathError(changed, relative, "SOURCE_CHANGED");
+        Files.writeString(first.info().folder().resolve(relative), "\n% replacement\n",
+                java.nio.file.StandardOpenOption.APPEND);
+
+        var replacement = services.scan(first.info().id(), changed.info().revision());
+        assertTrue(replacement.unavailable().isEmpty());
+        assertEquals(1L, countDraftRows(services, replacement, "source_document"));
+        assertNotEquals(original.docId(), replacement.sources().getFirst().docId());
+        assertNull(replacement.confirmedTotal());
+        assertTrue(replacement.items().getFirst().reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+        var flag = replacement.overrides().getFirst();
+        assertEquals(DraftProjection.SOURCE_VERSION, flag.fieldKey());
+        assertEquals("PENDING", flag.action());
+        assertEquals(original.docId(), flag.value());
+        assertStableRescan(services, replacement);
+    }
+
+    @Test
+    void regroupedSupportPageKeepsItsLinkOverrideUntilThatPageIsIndependentAgain() throws Exception {
+        var services = setup();
+        var folder = hotelOnlyFolder(services);
+        var proof = folder.resolve("两页佐证.pdf");
+        ReceiptFixtures.writePdf(proof, "Supporting material");
+        byte[] original = Files.readAllBytes(proof);
+        try (var document = Loader.loadPDF(original)) {
+            document.addPage(new PDPage());
+            document.save(proof.toFile());
+        }
+        var first = scanFolder(services, folder);
+        var source = first.sources().stream().filter(candidate -> candidate.relativePath().equals("两页佐证.pdf"))
+                .findFirst().orElseThrow();
+        String hotelId = first.items().getFirst().id();
+        String pageTwo = source.units().getLast().unitId();
+        var linked = edit(services, first, new LinkEvidence(hotelId, pageTwo, Role.SUPPORT, null, false));
+        var group = new PageResult.FieldCandidate("orderKey", "ORDER001", "ORDER001", PageResult.Method.PDF_TEXT, null, "VALID");
+        var groupedPages = source.pages().stream().map(page -> new PageResult(page.pageNo(),
+                PageResult.Kind.TRIP_STATEMENT, true, List.of(group), List.of(), List.of(), List.of(), PageParser.VERSION))
+                .toList();
+        replacePages(services, first, source, groupedPages);
+        var regrouped = services.scan(first.info().id(), linked.info().revision());
+        assertEquals(linked.overrides(), regrouped.overrides());
+        assertTrue(item(regrouped, hotelId).reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+        assertStableRescan(services, regrouped);
+
+        replacePages(services, first, source, source.pages());
+        var restored = services.scan(first.info().id(), regrouped.info().revision());
+        assertEquals(linked.overrides(), restored.overrides());
+        assertTrue(restored.links().stream().anyMatch(link -> pageTwo.equals(link.unitId()) && link.role() == Role.SUPPORT));
+        assertFalse(item(restored, hotelId).reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+    }
+
+    private static void replacePages(Services services, CaseView view, CaseView.Source source, List<PageResult> pages) {
+        services.database().transaction(connection -> {
+            var store = new DraftStore(connection, view.info().id());
+            String path = source.relativePath();
+            store.putSource(new ScanService.SourceFile(view.info().folder().resolve(path), path, path,
+                    source.sha256(), ScanService.Format.PDF), pages);
+            return null;
+        });
+    }
+
+    private static CaseView scanOriginalHangzhou(Services services) throws IOException {
+        return scanFolder(services, SampleCorpus.copyOriginalHangzhouCase(services.batch()));
+    }
+
+    private static Path hotelOnlyFolder(Services services) throws IOException {
+        Path folder = Files.createDirectory(services.batch().resolve("测试出差-2026.10.21"));
+        Files.copy(services.batch().resolve("杭州出差-2026.10.21/住宿票-365元.pdf"), folder.resolve("住宿票-365元.pdf"));
+        return folder;
+    }
+
+    private static CaseView scanFolder(Services services, Path folder) {
+        var info = services.cases().openCase(services.batch(), folder);
+        return services.scan(info.id(), info.revision());
+    }
+
+    private static CaseView scanWithIssue(Services services, CaseView previous, String path, String code, boolean subtree) {
+        try (var ticket = services.scans().begin(previous.info().id(), previous.info().revision())) {
+            var files = services.scans().scan(ticket).files().stream().filter(file -> !file.pathKey().equals(path)
+                    && !(subtree && file.pathKey().startsWith(path + "/"))).toList();
+            return services.drafts().mergeScan(new ScanService.ScanResult(ticket, files,
+                    List.of(new ScanService.PathIssue(path, path, code, subtree))));
+        }
+    }
+
+    private static void assertSinglePathError(CaseView view, String relative, String code) {
+        assertEquals(1, view.unavailable().size());
+        var error = view.unavailable().getFirst();
+        assertEquals(relative, error.relativePath());
+        assertEquals(code, error.code());
+        assertEquals(0, error.sourcePage());
+    }
+
+    private static void assertStayOnly(CaseView view) {
+        assertEquals(List.of("HOTEL"), view.items().stream().map(Item::subtype).toList());
+        assertEquals(36465L, view.confirmedTotal());
+        assertTrue(view.unavailable().isEmpty());
+    }
+
+    private static CaseView assertStableRescan(Services services, CaseView previous) {
+        var repeated = services.scan(previous.info().id(), previous.info().revision());
+        assertEquals(previous.info().revision(), repeated.info().revision());
+        assertEquals(previous.items(), repeated.items());
+        assertEquals(previous.attachments(), repeated.attachments());
+        assertEquals(previous.overrides(), repeated.overrides());
+        assertEquals(repeated, services.drafts().load(previous.info().id()));
+        return repeated;
+    }
+
+    private static long countDraftRows(Services services, CaseView view, String table) {
+        return services.database().read(connection -> {
+            try (var statement = connection.prepareStatement("SELECT count(*) FROM " + table + " WHERE case_id=?")) {
+                statement.setString(1, view.info().id());
+                try (var rows = statement.executeQuery()) {
+                    assertTrue(rows.next());
+                    return rows.getLong(1);
+                }
+            }
+        });
+    }
+
+    private static String sourceUnit(CaseView view, Path file) {
+        return view.sources().stream().filter(source -> source.relativePath().equals(file.getFileName().toString()))
+                .findFirst().orElseThrow().units().getFirst().unitId();
     }
 
     @Test
@@ -394,7 +782,10 @@ class DraftServiceTest {
         assertTrue(reparsed.items().getFirst().reviewReasons().contains("RECEIPT_CONFLICT"));
         assertEquals(List.of(Role.PENDING, Role.PENDING), reparsed.links().stream().map(link -> link.role()).toList());
         assertEquals(2, reparsed.attachments().size());
-        assertEquals(reparsed.info().revision(), services.scan(reparsed.info().id(), reparsed.info().revision()).info().revision());
+        var repeated = assertStableRescan(services, assertStableRescan(services, reparsed));
+        assertEquals(edited.overrides(), repeated.overrides());
+        assertTrue(repeated.items().getFirst().reviewReasons().contains("RECEIPT_CONFLICT"));
+        assertEquals(List.of(Role.PENDING, Role.PENDING), repeated.links().stream().map(link -> link.role()).toList());
         var resolved = edit(services, reparsed,
                 new SetAmount(reparsed.items().getFirst().id(), Component.OTHER, "CNY", 23001L, "合并后人工核定"));
         assertEquals(23001L, resolved.confirmedTotal());
@@ -533,12 +924,142 @@ class DraftServiceTest {
     }
 
     @Test
+    void hotelVoucherFieldsFollowTheFinalAssociationAndManualOverrides() throws Exception {
+        var services = setup();
+        var view = twoHotelInvoicesAndVoucher(services);
+        var first = hotelWithOrder(view, "ORDER101");
+        var second = hotelWithOrder(view, "ORDER102");
+        var voucher = view.sources().stream().filter(source -> source.relativePath().equals("付款凭证01.png"))
+                .findFirst().orElseThrow();
+        String unit = voucher.units().getFirst().unitId();
+        assertHotelStay(first, "1", "2026-11-12", "2026-11-13");
+        assertHotelStay(second, null, null, null);
+        assertEquals(50000L, view.confirmedTotal());
+        var moved = edit(services, view, new LinkEvidence(first.id(), unit, null, null, false),
+                new LinkEvidence(second.id(), unit, Role.SUPPORT, null, false));
+        assertHotelStay(item(moved, first.id()), null, null, null);
+        assertHotelStay(item(moved, second.id()), "1", "2026-11-12", "2026-11-13");
+        assertTrue(item(moved, first.id()).reviewReasons().contains(DraftProjection.HOTEL_NIGHTS_NEEDS_REVIEW));
+        assertFalse(item(moved, second.id()).reviewReasons().contains(DraftProjection.HOTEL_NIGHTS_NEEDS_REVIEW));
+        assertPendingInvoiceBeforeVoucher(moved, second.id());
+        assertEquals(moved, services.drafts().load(moved.info().id()));
+        assertEquals(50000L, moved.confirmedTotal());
+        assertEquals(1, moved.claims().size());
+
+        var updated = edit(services, moved, new SetField(second.id(), "nights", "2"),
+                new SetField(second.id(), "startDate", "2026-11-11"));
+        assertHotelStay(item(updated, second.id()), "2", "2026-11-11", "2026-11-13");
+        var cleared = edit(services, updated, new SetField(second.id(), "nights", null),
+                new SetField(second.id(), "startDate", null));
+        assertHotelStay(item(cleared, second.id()), null, null, "2026-11-13");
+        assertEquals(cleared, services.drafts().load(cleared.info().id()));
+        var restored = edit(services, cleared, new RestoreField(second.id(), "nights"),
+                new RestoreField(second.id(), "startDate"));
+        assertHotelStay(item(restored, second.id()), "1", "2026-11-12", "2026-11-13");
+        assertPendingInvoiceBeforeVoucher(restored, second.id());
+    }
+
+    @Test
+    void travelTaxiPeopleFieldSurvivesReopening() throws Exception {
+        var services = setup();
+        var info = services.cases().openCase(services.batch(), services.batch().resolve("深圳出差-2026.11.12~13"));
+        var view = services.scan(info.id(), info.revision());
+        var ride = view.items().stream().filter(row -> "RIDE".equals(row.subtype())).findFirst().orElseThrow();
+        var changed = edit(services, view, new SetField(ride.id(), "people", "2"));
+        assertEquals("2", item(services.drafts().load(info.id()), ride.id()).fields().get("people"));
+        assertThrows(CaseException.class, () -> edit(services, changed, new SetField(ride.id(), "people", "-1")));
+    }
+
+    @Test
+    void receivedInvoiceHoldsTheOldVoucherOnlyAmountForReview() throws Exception {
+        var services = setup();
+        var folder = Files.createDirectory(services.batch().resolve("测试出差-2026.12.02~04"));
+        writeImage(folder.resolve("住宿付款凭证01.png"), 0x333333);
+        writeImage(folder.resolve("住宿票.png"), 0x777777);
+        var info = services.cases().openCase(services.batch(), folder);
+        var scanned = services.scan(info.id(), info.revision());
+        replaceControlledPage(services, scanned, "住宿付款凭证01.png", PageResult.Kind.PAYMENT_VOUCHER,
+                Map.of("subtype", "HOTEL", "gross", "500.00", "currency", "CNY", "orderKey", "ORDER103"));
+        var pending = edit(services, scanned);
+        var old = pending.items().getFirst();
+        String voucher = pending.links().getFirst().unitId();
+        var manual = edit(services, pending, new LinkEvidence(old.id(), voucher, Role.SUPPORT, null, false),
+                new SetAmount(old.id(), Component.HOTEL, "CNY", 50000L, "人工核定待补票"));
+        assertEquals(50000L, manual.confirmedTotal());
+
+        replaceControlledPage(services, manual, "住宿票.png", PageResult.Kind.INVOICE, Map.of("subtype", "HOTEL",
+                "gross", "500.00", "currency", "CNY", "invoiceNumber", "10000000000000000003", "orderKey", "ORDER103"));
+        var rescanned = services.scan(info.id(), manual.info().revision());
+        var held = item(rescanned, old.id());
+        assertNull(held.amounts().get(Component.HOTEL).confirmedMinor());
+        assertTrue(held.reviewReasons().contains("SOURCE_REVIEW_REQUIRED"));
+        assertEquals(50000L, rescanned.confirmedTotal());
+        assertEquals(1, rescanned.claims().size());
+        assertEquals(1, rescanned.links().stream().filter(link -> link.unitId().equals(voucher)).count());
+        assertTrue(rescanned.overrides().containsAll(manual.overrides()));
+        assertEquals(rescanned, edit(services, rescanned));
+        assertStableRescan(services, rescanned);
+    }
+
+    private static CaseView twoHotelInvoicesAndVoucher(Services services) throws IOException {
+        var folder = Files.createDirectory(services.batch().resolve("测试出差-2026.11.12~13"));
+        writeImage(folder.resolve("住宿票01.png"), 0x222222);
+        writeImage(folder.resolve("住宿票02.png"), 0x555555);
+        writeImage(folder.resolve("付款凭证01.png"), 0x999999);
+        var info = services.cases().openCase(services.batch(), folder);
+        var scanned = services.scan(info.id(), info.revision());
+        replaceControlledPage(services, scanned, "住宿票01.png", PageResult.Kind.INVOICE, Map.of("subtype", "HOTEL",
+                "gross", "500.00", "currency", "CNY", "invoiceNumber", "10000000000000000001", "orderKey", "ORDER101"));
+        replaceControlledPage(services, scanned, "住宿票02.png", PageResult.Kind.INVOICE, Map.of("subtype", "HOTEL",
+                "currency", "CNY", "invoiceNumber", "10000000000000000002", "orderKey", "ORDER102"));
+        replaceControlledPage(services, scanned, "付款凭证01.png", PageResult.Kind.PAYMENT_VOUCHER,
+                Map.of("subtype", "HOTEL", "gross", "500.00", "currency", "CNY", "orderKey", "ORDER101",
+                        "nights", "1", "startDate", "2026-11-12", "endDate", "2026-11-13"));
+        return edit(services, scanned);
+    }
+
+    private static void replaceControlledPage(Services services, CaseView view, String path, PageResult.Kind kind,
+                                              Map<String, String> fields) {
+        var source = view.sources().stream().filter(row -> row.relativePath().equals(path)).findFirst().orElseThrow();
+        var candidates = fields.entrySet().stream().map(field -> new PageResult.FieldCandidate(field.getKey(),
+                field.getValue(), field.getValue(), PageResult.Method.OCR, null, "受控识别结果")).toList();
+        var page = new PageResult(1, kind, true, candidates, List.of(), List.of(), List.of(), PageParser.VERSION);
+        services.database().transaction(connection -> {
+            var store = new DraftStore(connection, view.info().id());
+            store.putSource(new ScanService.SourceFile(view.info().folder().resolve(path), path, path, source.sha256(),
+                    ScanService.Format.PNG), List.of(page));
+            return null;
+        });
+    }
+
+    private static Item hotelWithOrder(CaseView view, String order) {
+        return view.items().stream().filter(row -> order.equals(row.fields().get("orderKey"))).findFirst().orElseThrow();
+    }
+
+    private static void assertHotelStay(Item row, String nights, String start, String end) {
+        assertEquals(nights, row.fields().get("nights"));
+        assertEquals(start == null ? null : LocalDate.parse(start), row.startDate());
+        assertEquals(end == null ? null : LocalDate.parse(end), row.endDate());
+    }
+
+    private static void assertPendingInvoiceBeforeVoucher(CaseView view, String hotel) {
+        var pages = view.attachments().stream().filter(page -> page.itemIds().contains(hotel)).toList();
+        assertEquals(List.of("住宿票02.png", "付款凭证01.png"), pages.stream()
+                .map(ExportSnapshot.AttachmentPage::relativePath).toList());
+        assertEquals(List.of(Role.PENDING, Role.SUPPORT), pages.stream().map(ExportSnapshot.AttachmentPage::role).toList());
+        assertEquals(CropMode.NONE, pages.getLast().cropMode());
+        assertEquals(pages.getFirst().caption(), pages.getLast().caption());
+    }
+
+    @Test
     void mileageDirectionsAndOverridesRecalculateTheRoundedFuel() throws Exception {
         var services = setup();
-        var view = scanMileage(services, "甲-乙-20261101.png", "甲-乙-单程-20261102.png", "甲-乙-往返-20261103.png");
+        var view = scanMileage(services, "甲-乙-20261101.png", "甲-乙-单程-20261102.png", "甲-乙-20261103.png",
+                "甲-乙-往返-20261104.png");
         record Expected(String km, long minor) {}
-        var expect = List.of(new Expected("12.35", 1112), new Expected("12.35", 1112), new Expected("24.70", 2223));
-        var versions = List.of("3", "4", PageParser.VERSION);
+        var expect = List.of(new Expected("12.35", 1112), new Expected("12.35", 1112),
+                new Expected("12.35", 1112), new Expected("24.70", 2223));
+        var versions = List.of("3", "4", "5", PageParser.VERSION);
         for (int index = 0; index < expect.size(); index++) {
             String path = view.sources().get(index).relativePath();
             replaceMileagePage(services, view, path, "selectedRouteDistanceKm", "12.35", versions.get(index));
@@ -684,7 +1205,8 @@ class DraftServiceTest {
     @Test
     void typeChangeKeepsUnmappedAmountsUntilTheUserMakesAnExplicitChoice() throws Exception {
         var services = setup();
-        var info = services.cases().openCase(services.batch(), services.batch().resolve("杭州出差-2026.10.21"));
+        var folder = SampleCorpus.copyOriginalHangzhouCase(services.batch());
+        var info = services.cases().openCase(services.batch(), folder);
         var first = services.scan(info.id(), 0);
         assertEquals(38275L, first.confirmedTotal());
         var target = expenseassistant.intake.TypeInference.CaseType.TAXI;

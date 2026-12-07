@@ -185,7 +185,7 @@ public final class RecognitionService {
         try {
             checkCancelled(cancelled);
             var rendered = renderer.renderImageWithDPI(text.pageNo() - 1, OCR_DPI, ImageType.RGB);
-            return required ? ocr(rendered, null, text, jobId, version, cancelled)
+            return required ? ocr(rendered, null, text, jobId, version, cancelled, false)
                     : supplementHotelNights(rendered, text, jobId, version, cancelled);
         } catch (IOException | IllegalArgumentException failure) {
             return new PageResult(text.pageNo(), text.kind(), false, text.fields(), text.segments(),
@@ -211,14 +211,14 @@ public final class RecognitionService {
         try {
             var image = PageImages.decode(snapshot);
             return List.of(ocr(image.pixels(), image.orientation() == 1 ? snapshot : null,
-                    blank, jobId, version, cancelled));
+                    blank, jobId, version, cancelled, true));
         } catch (IOException | IllegalArgumentException failure) {
             return List.of(unrenderable(1, version, "PAGE_UNRENDERABLE"));
         }
     }
 
     private PageResult ocr(BufferedImage image, Path verifiedInput, PageResult text, String jobId, String version,
-                           BooleanSupplier cancelled) {
+                           BooleanSupplier cancelled, boolean screenshot) {
         var attempt = verifiedInput == null ? runner.recognize(image, jobId, text.pageNo(), 3, cancelled)
                 : runner.recognizeImage(image, verifiedInput, jobId, text.pageNo(), 3, cancelled);
         if (attempt.error() != null) {
@@ -227,7 +227,9 @@ public final class RecognitionService {
             return text.kind() == Kind.MILEAGE ? MileageRouteSelector.needsReview(result) : result;
         }
         var recognized = parser.extractFields(attempt.text(), text.pageNo(), version);
-        if (recognized.kind() == Kind.MILEAGE) {
+        if (screenshot && (recognized.kind() == Kind.PAYMENT_VOUCHER || recognized.kind() == Kind.UNKNOWN)) {
+            recognized = retryVoucher(image, verifiedInput, recognized, jobId, version, cancelled);
+        } else if (recognized.kind() == Kind.MILEAGE) {
             recognized = MileageRouteSelector.select(image, attempt.text(), recognized);
         } else if (recognized.kind() == Kind.INVOICE && recognized.value("invoiceDate") == null
                 && text.value("invoiceDate") == null && recognized.value("invoiceNumber") != null) {
@@ -242,6 +244,32 @@ public final class RecognitionService {
                     combined.summaryReferences(), append(combined.warnings(), "FIELDS_NEED_REVIEW"), version);
         }
         return combined;
+    }
+
+    private PageResult retryVoucher(BufferedImage image, Path verifiedInput, PageResult page, String jobId,
+                                    String version, BooleanSupplier cancelled) {
+        boolean hotel = "HOTEL".equals(page.value("subtype"));
+        if (page.faceMinor() != null && (!hotel || page.value("nights") != null
+                && page.value("startDate") != null && page.value("endDate") != null)) {
+            return page;
+        }
+        checkCancelled(cancelled);
+        TesseractRunner.OcrResult attempt;
+        if (hotel) {
+            // Sparse text mode keeps side-by-side information in the lodging details card.
+            attempt = runner.recognizeImage(image, verifiedInput, jobId, page.pageNo(), 11, cancelled);
+        } else {
+            var contrasted = PaymentVoucherParser.contrastPaleTransfer(image);
+            if (contrasted == null) {
+                return page;
+            }
+            attempt = runner.recognize(contrasted, jobId, page.pageNo(), 3, cancelled);
+        }
+        if (attempt.error() != null) {
+            return page;
+        }
+        var retried = parser.extractFields(attempt.text(), page.pageNo(), version);
+        return retried.kind() == Kind.PAYMENT_VOUCHER ? merge(page, retried, version) : page;
     }
 
     private PageResult retryInvoiceHeader(BufferedImage image, PageResult page, String jobId, String version,

@@ -20,7 +20,7 @@ import expenseassistant.recognition.PageResult.SummaryReference;
 import expenseassistant.recognition.PageResult.TripSegment;
 
 public final class PageParser {
-    public static final String VERSION = "5";
+    public static final String VERSION = "6";
     static final String NIGHTS = "nights";
     private static final int FLAGS = Pattern.UNICODE_CHARACTER_CLASS | Pattern.CASE_INSENSITIVE;
     private static final String MONEY = "([0-9]+(?:[.,][0-9]{1,2})?)(?![0-9.,])";
@@ -105,7 +105,7 @@ public final class PageParser {
             + "\\h*[:：]?\\h*(" + STAY_QUANTITY + "(?:\\h*[天晚夜])?+)(?!\\h*(?:[个间人张套]|小时))");
     private static final Pattern STAY_DURATION = pattern("(?:" + STAY_ITEM + "|住\\h*宿(?:\\h*时\\h*长)?)"
             + "\\h*[:：]?\\h*(" + STAY_QUANTITY + "\\h*[天晚夜])(?![餐饭点时])");
-    private static final Pattern ORDER_ID = pattern("(?:订单号|订单编号|order\\s+id)\\s*[:：]?\\s*([A-Z0-9]{5,32})(?![A-Z0-9])");
+    static final Pattern ORDER_ID = pattern("(?:订单号|订单编号|order\\s+id)\\s*[:：]?\\s*([A-Z0-9]{5,32})(?![A-Z0-9])");
     private static final Pattern APPLE_DOCUMENT = pattern("(?:文\\s*稿(?:号)?|document\\s+no\\.?)\\s*[:：]?\\s*([0-9]{8,24})(?![0-9])");
     private static final Pattern APPLE_RENEWAL = pattern(DATE + "\\s*(?:续\\s*期|renew)");
     private static final Pattern APPLE_ITEM = pattern("\\b((?:ChatG\\s*PT\\s+|PT\\s+)?Pro\\s+100)(?![0-9])");
@@ -137,6 +137,9 @@ public final class PageParser {
                 || RECEIPT_HEADING.matcher(text).find()) {
             return Kind.RECEIPT;
         }
+        if (PaymentVoucherParser.isPaymentVoucher(text)) {
+            return Kind.PAYMENT_VOUCHER;
+        }
         if (DISTANCE.matcher(text).find()
                 || compact.contains("开始导航") && MileageRouteSelector.hasDuration(text)) {
             return Kind.MILEAGE;
@@ -155,10 +158,13 @@ public final class PageParser {
             case TRIP_STATEMENT -> trip(fields, segments, warnings);
             case TOLL_SUMMARY_INVOICES, TOLL_SUMMARY_TRIPS -> summary(fields, kind, references);
             case APPLE_RECEIPT -> apple(fields, warnings);
+            case PAYMENT_VOUCHER -> PaymentVoucherParser.extract(fields, warnings);
             case MILEAGE, UNKNOWN -> {
                 captureRouteDistances(fields);
                 if (!fields.candidates.isEmpty()) {
                     kind = Kind.MILEAGE;
+                } else if (kind == Kind.UNKNOWN) {
+                    PaymentVoucherParser.captureNonHotelPurpose(fields);
                 }
             }
             case RECEIPT -> receipt(fields, warnings);
@@ -177,6 +183,7 @@ public final class PageParser {
             case TOLL_SUMMARY_INVOICES, TOLL_SUMMARY_TRIPS ->
                     has(page, "gross", "summaryKey") && !page.summaryReferences().isEmpty();
             case APPLE_RECEIPT -> has(page, "receiptDate", "orderKey", "documentNumber", "item", "gross", "currency");
+            case PAYMENT_VOUCHER -> PaymentVoucherParser.reliable(page);
             case MILEAGE -> has(page, MileageRouteSelector.SELECTED);
             case RECEIPT -> has(page, "receiptIssuer", "receiptDate", "gross", "currency")
                     && (has(page, "orderKey") || has(page, "receiptNumber"));
@@ -191,6 +198,10 @@ public final class PageParser {
             }
         }
         return true;
+    }
+
+    public static boolean hasNonHotelPaymentPurpose(String text) {
+        return PaymentVoucherParser.hasNonHotelPurpose(text);
     }
 
     private static void captureRouteDistances(Fields fields) {
@@ -319,21 +330,11 @@ public final class PageParser {
         var range = fields.find(DIDI_DATES);
         LocalDate start = range == null ? null : parsedDate(range.group(1));
         LocalDate end = range == null ? null : parsedDate(range.group(2));
-        var rows = DIDI_SEGMENTS.matcher(fields.source.text());
-        while (rows.find()) {
-            LocalDate day = segmentDate(start, end, rows.group(2), rows.group(3));
-            String segmentText = rows.group().strip();
-            // Token boundaries for the two places are explicit only in compact, single-line rows.
-            var places = pattern("(?:市|县)\\h+(\\S+)\\h+(\\S+)\\h+[0-9]").matcher(segmentText);
-            String origin = null;
-            String destination = null;
-            if (places.find()) {
-                origin = places.group(1);
-                destination = places.group(2);
-            }
-            segments.add(new TripSegment(day, day, origin, destination, minor(rows.group(5)), decimal(rows.group(4))));
-        }
-        if (segments.isEmpty() && fields.find(DIDI_TOTAL) != null) {
+        var extracted = TripStatementSegments.extract(fields.source, start, end, DIDI_SEGMENTS);
+        var total = fields.find(DIDI_TOTAL);
+        if (total == null || TripStatementSegments.reconciles(extracted, minor(total.group(1)))) {
+            segments.addAll(extracted);
+        } else {
             warnings.add("TRIP_SEGMENTS_UNVERIFIED");
         }
     }
@@ -549,7 +550,7 @@ public final class PageParser {
         return value == null ? null : new BigDecimal(value);
     }
 
-    private static LocalDate segmentDate(LocalDate start, LocalDate end, String month, String day) {
+    static LocalDate segmentDate(LocalDate start, LocalDate end, String month, String day) {
         if (start == null || end == null) {
             return null;
         }
@@ -566,7 +567,7 @@ public final class PageParser {
         return null;
     }
 
-    private static String compact(String text) {
+    static String compact(String text) {
         return text.replaceAll("(?U)\\s+", "");
     }
 
@@ -603,7 +604,7 @@ public final class PageParser {
         }
     }
 
-    private static Long minor(String raw) {
+    static Long minor(String raw) {
         String normalized = decimal(raw);
         if (normalized == null) {
             return null;
@@ -632,8 +633,8 @@ public final class PageParser {
         return Pattern.compile(syntax, FLAGS);
     }
 
-    private static final class Fields {
-        private final PageText source;
+    static final class Fields {
+        final PageText source;
         private final List<FieldCandidate> candidates = new ArrayList<>();
 
         private Fields(PageText source) {
@@ -645,7 +646,7 @@ public final class PageParser {
             return match.find() ? match : null;
         }
 
-        private void capture(String key, Pattern pattern, int index, Function<String, String> normalize, String basis) {
+        void capture(String key, Pattern pattern, int index, Function<String, String> normalize, String basis) {
             Matcher matcher = pattern.matcher(source.text());
             while (matcher.find()) {
                 add(key, matcher, index, normalize, basis);
@@ -660,18 +661,18 @@ public final class PageParser {
             }
         }
 
-        private void add(String key, Matcher matcher, int index, Function<String, String> normalize, String basis) {
+        void add(String key, Matcher matcher, int index, Function<String, String> normalize, String basis) {
             String normalized = normalize.apply(matcher.group(index));
             addAt(key, matcher.start(index), matcher.end(index), normalized,
                     normalized == null ? basis + "，待复核" : basis);
         }
 
-        private void addAt(String key, int start, int end, String normalized, String basis) {
+        void addAt(String key, int start, int end, String normalized, String basis) {
             candidates.add(new FieldCandidate(key, source.text().substring(start, end), normalized,
                     source.method(), source.bounds(start, end), basis));
         }
 
-        private void rule(String key, String value, String basis) {
+        void rule(String key, String value, String basis) {
             candidates.add(new FieldCandidate(key, basis, value, PageResult.Method.RULE, null, basis));
         }
     }

@@ -135,6 +135,9 @@ public final class ExpenseMatcher {
             if (source.page().kind() == Kind.INVOICE) standalone(state, source);
             if (source.page().kind() == Kind.MILEAGE || unknownMileage(state.type, source)) mileage(state, source);
         }
+        if (type == CaseType.TRAVEL) {
+            HotelPaymentVouchers.match(caseId, sorted, state.items, state.links, state.used, state.duplicates);
+        }
         return new MatchResult(orderedItems(state.items, oldOrder), state.links, state.claims, state.duplicates);
     }
 
@@ -620,7 +623,7 @@ public final class ExpenseMatcher {
         return groups;
     }
 
-    private static String basename(String path) {
+    static String basename(String path) {
         int slash = path.lastIndexOf('/');
         int dot = path.lastIndexOf('.');
         return path.substring(slash + 1, dot > slash ? dot : path.length());

@@ -10,9 +10,16 @@ import expenseassistant.draft.CaseView;
 import expenseassistant.draft.DraftService;
 import expenseassistant.intake.PathPolicy;
 import expenseassistant.intake.ScanService;
+import expenseassistant.matching.ExpenseAmounts.Component;
+import expenseassistant.matching.ExpenseMatcher.Item;
+import expenseassistant.matching.ExpenseMatcher.Role;
+import expenseassistant.output.AttachmentLayout;
 import expenseassistant.output.ExportService;
+import expenseassistant.output.ExportSnapshot;
+import expenseassistant.output.ExportSnapshot.Layout;
 import expenseassistant.output.TemplateArchive;
 import expenseassistant.output.TemplateCatalog;
+import expenseassistant.output.WordWriter;
 import expenseassistant.platform.AppPaths;
 import expenseassistant.platform.AppVersion;
 import expenseassistant.platform.ReimburserSettings;
@@ -26,16 +33,22 @@ import expenseassistant.store.Database;
 import expenseassistant.support.FxTestSession;
 import expenseassistant.support.ReceiptFixtures;
 import expenseassistant.support.SampleCorpus;
+import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleButton;
 import javafx.scene.image.ImageView;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import javafx.stage.Window;
@@ -48,6 +61,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
@@ -289,6 +303,7 @@ class WorkbenchFlowIT {
         SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
         var service = services();
         var folder = batch.resolve("深圳出差-2026.11.12~13");
+        Files.delete(folder.resolve("付款凭证01.jpg"));
         var info = service.cases.openCase(batch, folder);
         CaseView review;
         try (var ticket = service.scan.begin(info.id(), info.revision())) {
@@ -315,9 +330,273 @@ class WorkbenchFlowIT {
         }
     }
 
+    @Test
+    void travelWorkbenchSharesTheAnnexPredicateAndEditsPeopleAndVoucherAttachments() throws Exception {
+        Path batch = temporary.resolve("受控批次");
+        SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
+        var service = services();
+        var folder = batch.resolve("深圳出差-2026.11.12~13");
+        try (var fixture = show(service)) {
+            var workbench = fixture.workbench;
+            FxTestSession.runOnFxThread(() -> workbench.selectCase(folder));
+            await(() -> !button(workbench, "expense-generate").isDisabled());
+            String id = service.cases.openCase(batch, folder).id();
+            assertTravelTemplate(workbench, true);
+            FxTestSession.runOnFxThread(() -> assertEquals("¥2472.30", label(workbench, "expense-total").getText()));
+            openReimburserSettings(workbench);
+            saveReimburser(workbench, "测试报销人");
+            verifyVoucherControls(workbench, service, id);
+
+            selectExpense(workbench, "RIDE");
+            editTaxiAmountAction(workbench, "明确留空");
+            var cleared = service.drafts.load(id);
+            String ride = cleared.items().stream().filter(item -> "RIDE".equals(item.subtype()))
+                    .findFirst().orElseThrow().id();
+            assertTrue(cleared.isAmountCleared(ride, Component.TAXI));
+            assertFalse(cleared.overrides().stream().anyMatch(value -> "route".equals(value.fieldKey())));
+            FxTestSession.runOnFxThread(() -> workbench.render(service.drafts.load(id)));
+            assertTravelTemplate(workbench, false);
+            var single = exportTravel(workbench, service, id);
+            try (var excel = Files.newInputStream(single.file(ExportService.FileKind.XLSX).path());
+                 var book = new XSSFWorkbook(excel)) {
+                assertEquals(1, book.getNumberOfSheets());
+            }
+
+            selectExpense(workbench, "RIDE");
+            editTaxiAmountAction(workbench, "恢复识别值");
+            assertTravelTemplate(workbench, true);
+            openEditor(workbench, "expense-edit", "field-people");
+            FxTestSession.runOnFxThread(() -> {
+                var people = settingsControl("field-people", TextField.class);
+                people.setText("2");
+                saveDialog((DialogPane) people.getScene().getRoot());
+            });
+            awaitDraftSaved(workbench);
+            var record = exportTravel(workbench, service, id);
+            assertTravelPair(service, record);
+        }
+    }
+
+    @Test
+    void rescanDropsDeletedRideAndGeneratesHotelOnlyFromTheWorkbench() throws Exception {
+        Path batch = temporary.resolve("受控批次");
+        SampleCorpus.verifyAndCopy(SampleCorpus.defaultSource(), batch);
+        Path folder = SampleCorpus.copyOriginalHangzhouCase(batch);
+        var service = services();
+        service.reimburser.save("测试报销人");
+        try (var fixture = show(service)) {
+            var workbench = fixture.workbench;
+            FxTestSession.runOnFxThread(() -> workbench.selectCase(folder));
+            await(() -> !button(workbench, "expense-generate").isDisabled());
+            String id = service.cases.openCase(batch, folder).id();
+            selectExpense(workbench, "RIDE");
+            editRideDates(workbench, "2026-10-21");
+            assertEquals(LocalDate.of(2026, 10, 21), service.drafts.load(id).items().stream()
+                    .filter(row -> "RIDE".equals(row.subtype())).findFirst().orElseThrow().startDate());
+            assertTravelTemplate(workbench, true);
+
+            Files.delete(folder.resolve("滴滴电子发票-杭州-01.pdf"));
+            Files.delete(folder.resolve("行程报销单-杭州-01.pdf"));
+            Files.copy(batch.resolve("杭州出差-2026.10.21/付款凭证02.jpg"), folder.resolve("付款凭证02.jpg"));
+            FxTestSession.runOnFxThread(() -> button(workbench, "expense-rescan").fire());
+            await(() -> !workbench.busy() && "扫描完成 · 2 份凭证".equals(label(workbench, "expense-progress-text").getText()));
+            FxTestSession.runOnFxThread(() -> {
+                var rows = (TableView<?>) workbench.lookup("#expense-rows");
+                assertEquals(List.of("住宿"), rows.getItems().stream().map(row -> ((Item) row).description()).toList());
+                assertEquals("¥364.65", label(workbench, "expense-total").getText());
+                assertFalse(label(workbench, "expense-pending").getText().contains("原件异常"));
+                assertFalse(button(workbench, "expense-generate").isDisabled());
+            });
+            assertTravelTemplate(workbench, false);
+            assertHotelOnlyPair(service, exportTravel(workbench, service, id));
+        }
+    }
+
+    private static void editRideDates(Workbench workbench, String date) throws Exception {
+        openEditor(workbench, "expense-edit", "field-startDate");
+        FxTestSession.runOnFxThread(() -> {
+            var start = settingsControl("field-startDate", TextField.class);
+            start.setText(date);
+            settingsControl("field-endDate", TextField.class).setText(date);
+            saveDialog((DialogPane) start.getScene().getRoot());
+        });
+        awaitDraftSaved(workbench);
+    }
+
+    private static void assertHotelOnlyPair(Services service, ExportService.Record record) throws Exception {
+        assertEquals(ExportService.State.SUCCEEDED, record.state(), record.message());
+        assertPairedOutput(service, record, "测试报销人");
+        try (var excel = Files.newInputStream(record.file(ExportService.FileKind.XLSX).path());
+             var book = new XSSFWorkbook(excel)) {
+            assertEquals(1, book.getNumberOfSheets());
+            assertEquals("1、差旅费明细表-空白", book.getSheetName(0));
+        }
+        var snapshot = ExportSnapshot.fromDraft(service.drafts.load(record.caseId()), "测试报销人");
+        assertEquals(2, snapshot.pages().size());
+        assertEquals(1, AttachmentLayout.paginate(snapshot.pages()).size());
+        new WordWriter().verify(snapshot, service.exports.verifiedFile(record.exportId(), ExportService.FileKind.DOCX));
+    }
+
+    private static void verifyVoucherControls(Workbench workbench, Services service, String id) throws Exception {
+        selectExpense(workbench, "HOTEL");
+        FxTestSession.runOnFxThread(() -> {
+            var box = (ComboBox<?>) workbench.lookup("#expense-document");
+            selectEvidence(box, "代订房费");
+            assertTrue(label(workbench, "expense-evidence-detail").getText().contains("计费凭证"));
+            selectEvidence(box, "付款凭证01.jpg");
+            assertTrue(label(workbench, "expense-evidence-detail").getText().contains("佐证"));
+        });
+        editVoucherLayout(workbench, Layout.FULL_PAGE, "已核对住宿付款测试说明");
+        var edited = voucher(service.drafts.load(id));
+        assertEquals(Layout.FULL_PAGE, edited.layout());
+        assertEquals("已核对住宿付款测试说明", edited.caption());
+        editVoucherLayout(workbench, Layout.TWO_PER_PAGE, null);
+
+        saveVoucherLinkDialog(workbench);
+        assertEquals(Role.PENDING, voucher(service.drafts.load(id)).role());
+        FxTestSession.runOnFxThread(() -> {
+            unassignedEvidence(workbench).fire();
+            selectEvidence((ComboBox<?>) workbench.lookup("#expense-document"), "付款凭证01.jpg");
+        });
+        saveVoucherLinkDialog(workbench);
+        assertEquals(Role.SUPPORT, voucher(service.drafts.load(id)).role());
+        FxTestSession.runOnFxThread(() -> unassignedEvidence(workbench).fire());
+    }
+
+    private static ToggleButton unassignedEvidence(Workbench workbench) {
+        return workbench.lookupAll(".toggle-button").stream().filter(ToggleButton.class::isInstance)
+                .map(ToggleButton.class::cast).filter(button -> "待处理凭证".equals(button.getText()))
+                .findFirst().orElseThrow();
+    }
+
+    private static void editVoucherLayout(Workbench workbench, Layout layout, String caption) throws Exception {
+        openEditor(workbench, "expense-attachment-edit", "attachment-caption");
+        FxTestSession.runOnFxThread(() -> {
+            var input = settingsControl("attachment-caption", TextField.class);
+            var grid = (GridPane) input.getParent();
+            var automatic = grid.getChildren().stream().filter(CheckBox.class::isInstance).map(CheckBox.class::cast)
+                    .filter(box -> "使用自动说明".equals(box.getText())).findFirst().orElseThrow();
+            var choices = grid.getChildren().stream().filter(ComboBox.class::isInstance).map(node -> (ComboBox<?>) node)
+                    .findFirst().orElseThrow();
+            assertFalse(choices.isDisabled());
+            selectChoice(choices, layout);
+            automatic.setSelected(caption == null);
+            if (caption != null) input.setText(caption);
+            saveDialog((DialogPane) input.getScene().getRoot());
+        });
+        awaitDraftSaved(workbench);
+    }
+
+    private static void saveVoucherLinkDialog(Workbench workbench) throws Exception {
+        FxTestSession.runOnFxThread(() -> Platform.runLater(() -> button(workbench, "expense-link").fire()));
+        await(() -> dialogPane("核对凭证关联") != null);
+        FxTestSession.runOnFxThread(() -> saveDialog(dialogPane("核对凭证关联")));
+        awaitDraftSaved(workbench);
+    }
+
+    private static DialogPane dialogPane(String title) {
+        return Window.getWindows().stream().filter(window -> window instanceof Stage stage && title.equals(stage.getTitle()))
+                .map(Window::getScene).filter(Objects::nonNull).map(Scene::getRoot)
+                .filter(DialogPane.class::isInstance).map(DialogPane.class::cast).findFirst().orElse(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void selectExpense(Workbench workbench, String subtype) throws Exception {
+        FxTestSession.runOnFxThread(() -> {
+            var rows = (TableView<Item>) workbench.lookup("#expense-rows");
+            var item = rows.getItems().stream().filter(row -> subtype.equals(row.subtype())).findFirst().orElseThrow();
+            rows.getSelectionModel().select(item);
+        });
+    }
+
+    private static void editTaxiAmountAction(Workbench workbench, String action) throws Exception {
+        openEditor(workbench, "expense-edit", "amount-TAXI");
+        FxTestSession.runOnFxThread(() -> {
+            var amount = settingsControl("amount-TAXI", TextField.class);
+            var grid = (GridPane) amount.getParent();
+            var choices = grid.getChildren().stream().filter(ComboBox.class::isInstance)
+                    .filter(node -> Objects.equals(GridPane.getRowIndex(amount), GridPane.getRowIndex(node)))
+                    .map(node -> (ComboBox<?>) node).findFirst().orElseThrow();
+            selectChoice(choices, action);
+            saveDialog((DialogPane) amount.getScene().getRoot());
+        });
+        awaitDraftSaved(workbench);
+    }
+
+    private static void selectChoice(ComboBox<?> choices, Object value) {
+        for (int index = 0; index < choices.getItems().size(); index++) {
+            var item = choices.getItems().get(index);
+            if (value.equals(item) || value.equals(item.toString())) {
+                choices.getSelectionModel().select(index);
+                return;
+            }
+        }
+        fail("缺少编辑选项 " + value);
+    }
+
+    private static void openEditor(Workbench workbench, String buttonId, String fieldId) throws Exception {
+        FxTestSession.runOnFxThread(() -> Platform.runLater(() -> button(workbench, buttonId).fire()));
+        await(() -> settingsControl(fieldId, TextField.class) != null);
+    }
+
+    private static void saveDialog(DialogPane pane) {
+        var save = pane.getButtonTypes().stream().filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE)
+                .findFirst().orElseThrow();
+        ((Button) pane.lookupButton(save)).fire();
+    }
+
+    private static void awaitDraftSaved(Workbench workbench) throws Exception {
+        await(() -> !workbench.busy() && "已保存修改".equals(label(workbench, "expense-progress-text").getText()));
+    }
+
+    private static void assertTravelTemplate(Workbench workbench, boolean annex) throws Exception {
+        FxTestSession.runOnFxThread(() -> {
+            assertEquals("1、差旅费明细表-空白" + (annex ? " + 4、的士费用明细表" : ""),
+                    label(workbench, "expense-template").getText());
+            assertEquals(annex, label(workbench, "expense-policy").getText().contains("明细附表"));
+        });
+    }
+
+    private static ExportService.Record exportTravel(Workbench workbench, Services service, String id) throws Exception {
+        await(() -> !button(workbench, "expense-generate").isDisabled());
+        FxTestSession.runOnFxThread(() -> button(workbench, "expense-generate").fire());
+        await(() -> !button(workbench, "expense-open-excel").isDisabled()
+                && !button(workbench, "expense-open-word").isDisabled());
+        return service.exports.history(id).getFirst();
+    }
+
+    private static ExportSnapshot.AttachmentPage voucher(CaseView view) {
+        return view.attachments().stream().filter(page -> "付款凭证01.jpg".equals(page.relativePath()))
+                .findFirst().orElseThrow();
+    }
+
+    private static void assertTravelPair(Services service, ExportService.Record record) throws Exception {
+        var view = service.drafts.load(record.caseId());
+        var ride = view.items().stream().filter(item -> "RIDE".equals(item.subtype())).findFirst().orElseThrow();
+        assertEquals("2", ride.fields().get("people"));
+        assertFalse(view.overrides().stream().anyMatch(value -> "route".equals(value.fieldKey())));
+        assertPairedOutput(service, record, "测试报销人");
+        try (var excel = Files.newInputStream(record.file(ExportService.FileKind.XLSX).path());
+             var book = new XSSFWorkbook(excel)) {
+            assertEquals(2, book.getNumberOfSheets());
+            var annex = book.getSheet("4、的士费用明细表");
+            assertEquals(2.0, annex.getRow(3).getCell(3).getNumericCellValue());
+            assertEquals(2.0, annex.getRow(4).getCell(3).getNumericCellValue());
+            assertEquals("测试报销人", annex.getRow(13).getCell(2).getStringCellValue());
+        }
+        var payment = voucher(view);
+        int index = view.attachments().indexOf(payment);
+        assertTrue(index > 0 && view.attachments().get(index - 1).relativePath().contains("代订房费"));
+        assertEquals(CropMode.NONE, payment.cropMode());
+        assertEquals(Layout.TWO_PER_PAGE, payment.layout());
+        var snapshot = ExportSnapshot.fromDraft(view, "测试报销人");
+        assertEquals(6, snapshot.pages().size());
+        new WordWriter().verify(snapshot, service.exports.verifiedFile(record.exportId(), ExportService.FileKind.DOCX));
+    }
+
     private static void saveHotelNights(Workbench workbench, DraftService.Change change) throws Exception {
         FxTestSession.runOnFxThread(() -> workbench.save(new EvidenceEditor.Edit(List.of(change), "核对住宿天数")));
-        await(() -> !workbench.busy() && "已保存修改".equals(label(workbench, "expense-progress-text").getText()));
+        awaitDraftSaved(workbench);
     }
 
     private static void controlledMileageEvidence(Database database, CaseView view) {

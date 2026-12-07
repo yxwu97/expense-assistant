@@ -17,11 +17,6 @@
 /报销助手输出/
 
 # Local development and reimbursement records
-/AGENTS.md
-/CLAUDE.md
-/design/
-/plan/
-/prompt/
 /plan-review-reports/
 /validation/
 /src/test/resources/corpus-manifest.json

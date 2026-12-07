@@ -21,12 +21,13 @@ import expenseassistant.recognition.AttachmentImages.CropMode;
 public record ExportSnapshot(String caseId, String caseName, String caseFolder, CaseType type, long revision,
                              String templateHash, String ruleVersion, List<ExpenseRow> rows,
                              List<AttachmentPage> pages, List<UnavailableSource> unavailable, Audit audit,
-                             String reimburser) {
+                             String reimburser, List<ExpenseRow> taxiRows) {
     public ExportSnapshot {
         rows = List.copyOf(rows);
         pages = List.copyOf(pages);
         unavailable = List.copyOf(unavailable);
         audit = audit == null ? Audit.EMPTY : audit;
+        taxiRows = taxiRows == null ? List.of() : List.copyOf(taxiRows);
     }
 
     public ExportSnapshot(String caseId, String caseName, String caseFolder, CaseType type, long revision,
@@ -39,6 +40,14 @@ public record ExportSnapshot(String caseId, String caseName, String caseFolder, 
                           String templateHash, String ruleVersion, List<ExpenseRow> rows,
                           List<AttachmentPage> pages, List<UnavailableSource> unavailable, Audit audit) {
         this(caseId, caseName, caseFolder, type, revision, templateHash, ruleVersion, rows, pages, unavailable, audit, null);
+    }
+
+    public ExportSnapshot(String caseId, String caseName, String caseFolder, CaseType type, long revision,
+                          String templateHash, String ruleVersion, List<ExpenseRow> rows,
+                          List<AttachmentPage> pages, List<UnavailableSource> unavailable, Audit audit,
+                          String reimburser) {
+        this(caseId, caseName, caseFolder, type, revision, templateHash, ruleVersion, rows, pages, unavailable, audit,
+                reimburser, List.of());
     }
 
     public static ExportSnapshot fromDraft(CaseView view) {
@@ -56,9 +65,11 @@ public record ExportSnapshot(String caseId, String caseName, String caseFolder, 
                 .map(item -> new ExpenseRow(item.id(), item.subtype(), item.startDate(), item.endDate(),
                         item.description(), item.fields(), ExpenseAmounts.project(info.type(), item)))
                 .toList();
+        List<ExpenseRow> taxiRows = List.of();
         if (info.type() == CaseType.TRAVEL) {
             try {
                 rows = TravelSummaryRows.summarize(view, rows);
+                taxiRows = TravelTaxiRows.project(view);
             } catch (ArithmeticException overflow) {
                 throw new CaseException("AMOUNT_OUT_OF_RANGE", "差旅费用汇总金额超出范围，请核对已确认金额", overflow);
             }
@@ -68,7 +79,7 @@ public record ExportSnapshot(String caseId, String caseName, String caseFolder, 
                 .forEach(item -> unavailable.add(new UnavailableSource(item.id(), item.description(), 0, "UNMAPPED_CONFIRMATION")));
         return new ExportSnapshot(info.id(), info.folder().getFileName().toString(), info.folder().toString(), info.type(),
                 info.revision(), info.templateHash(), info.ruleVersion(), rows, view.attachments(), unavailable, audit(view),
-                reimburser);
+                reimburser, taxiRows);
     }
 
     private static Audit audit(CaseView view) {
