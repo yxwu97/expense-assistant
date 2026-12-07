@@ -2,7 +2,6 @@
 **/.DS_Store
 /data/
 /target/
-/release/
 /.idea/
 /.vscode/
 *.iml
